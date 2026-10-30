@@ -360,7 +360,10 @@ class EntityDiscovery implements EntityDiscoveryInterface
                 continue;
             }
             $this->logger->info(
-                "[Discovery] ADD $storeCode: " . implode(',', $entityIdsToAdd)
+                sprintf('[Discovery] ADD %s: %d ids', $storeCode, count($entityIdsToAdd))
+            );
+            $this->logger->debug(
+                "[Discovery] ADD $storeCode ids: " . implode(',', $entityIdsToAdd)
             );
 
             $this->saveIdsToAthosEntities($entityIdsToAdd, $siteId);
@@ -469,7 +472,10 @@ class EntityDiscovery implements EntityDiscoveryInterface
             }
 
             $this->logger->info(
-                "[Discovery] DELETE $storeCode: " . implode(',', $idsToDelete)
+                sprintf('[Discovery] DELETE %s: %d ids', $storeCode, count($idsToDelete))
+            );
+            $this->logger->debug(
+                "[Discovery] DELETE $storeCode ids: " . implode(',', $idsToDelete)
             );
 
             $this->setIndexingEntitiesToDeleteAction->execute($idsToDelete, [$siteId]);
@@ -502,7 +508,10 @@ class EntityDiscovery implements EntityDiscoveryInterface
         if ($idsUpdate) {
             $this->setIndexingEntitiesToUpdateAction->execute($idsUpdate);
             $this->logger->info(
-                "[Discovery] UPDATE $storeCode: " . implode(',', $idsUpdate)
+                sprintf('[Discovery] UPDATE %s: %d ids', $storeCode, count($idsUpdate))
+            );
+            $this->logger->debug(
+                "[Discovery] UPDATE $storeCode ids: " . implode(',', $idsUpdate)
             );
         } else {
             $this->logger->info(

@@ -30,6 +30,7 @@ use Magento\Framework\Api\Search\FilterGroupBuilderFactory;
 use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SearchCriteriaBuilderFactory;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
+use AthosCommerce\Feed\Model\ResourceModel\IndexingEntity as IndexingEntityResource;
 
 class SetIndexingEntitiesToUpdateAction implements SetIndexingEntitiesToUpdateActionInterface
 {
@@ -53,6 +54,10 @@ class SetIndexingEntitiesToUpdateAction implements SetIndexingEntitiesToUpdateAc
      * @var AthosCommerceLogger
      */
     private $logger;
+    /**
+     * @var IndexingEntityResource
+     */
+    private $indexingEntityResource;
 
     /**
      * @param IndexingEntityRepositoryInterface $indexingEntityRepository
@@ -60,13 +65,15 @@ class SetIndexingEntitiesToUpdateAction implements SetIndexingEntitiesToUpdateAc
      * @param FilterBuilderFactory $filterBuilderFactory
      * @param FilterGroupBuilderFactory $filterGroupBuilderFactory
      * @param AthosCommerceLogger $logger
+     * @param IndexingEntityResource $indexingEntityResource
      */
     public function __construct(
         IndexingEntityRepositoryInterface $indexingEntityRepository,
         SearchCriteriaBuilderFactory      $searchCriteriaBuilderFactory,
         FilterBuilderFactory              $filterBuilderFactory,
         FilterGroupBuilderFactory         $filterGroupBuilderFactory,
-        AthosCommerceLogger               $logger
+        AthosCommerceLogger               $logger,
+        IndexingEntityResource            $indexingEntityResource
     )
     {
         $this->searchCriteriaBuilderFactory = $searchCriteriaBuilderFactory;
@@ -74,6 +81,7 @@ class SetIndexingEntitiesToUpdateAction implements SetIndexingEntitiesToUpdateAc
         $this->filterBuilderFactory = $filterBuilderFactory;
         $this->filterGroupBuilderFactory = $filterGroupBuilderFactory;
         $this->logger = $logger;
+        $this->indexingEntityResource = $indexingEntityResource;
     }
 
     /**
@@ -87,19 +95,27 @@ class SetIndexingEntitiesToUpdateAction implements SetIndexingEntitiesToUpdateAc
        $indexingEntities = $this->getIndexingEntities(iterator_to_array($entityIds), $siteIds);
        $indexingEntityIds = [];
        $nonIndexableEntityIds = [];
+       $changedEntityIds = [];
+       foreach ($indexingEntities as $indexingEntity) {
+           if (!$indexingEntity->getIsIndexable() && !$forceIndexable) {
+               $nonIndexableEntityIds[] = $indexingEntity->getId();
+               continue;
+           }
+           $indexingEntityIds[] = $indexingEntity->getId();
+           // Rows already queued are left untouched, as a model save of unchanged data did.
+           if ($indexingEntity->getNextAction() !== Actions::UPSERT
+               || ($forceIndexable && !$indexingEntity->getIsIndexable())
+           ) {
+               $changedEntityIds[] = (int)$indexingEntity->getId();
+           }
+       }
        try {
-           foreach ($indexingEntities as $indexingEntity) {
-               if (!$indexingEntity->getIsIndexable() && !$forceIndexable) {
-                   $nonIndexableEntityIds[] = $indexingEntity->getId();
-                    continue;
-                }
-                $indexingEntityIds[] = $indexingEntity->getId();
-                $indexingEntity->setNextAction(Actions::UPSERT);
-                if ($forceIndexable) {
-                    $indexingEntity->setIsIndexable(true);
-                }
-                $this->indexingEntityRepository->save($indexingEntity);
-            }
+           $data = [IndexingEntity::NEXT_ACTION => Actions::UPSERT];
+           if ($forceIndexable) {
+               $data[IndexingEntity::IS_INDEXABLE] = 1;
+           }
+           // One UPDATE per chunk instead of a save and reload per row.
+           $this->indexingEntityResource->updateRows($changedEntityIds, $data);
         } catch (\Exception $exception) {
             $this->logger->error(
                 'Method: {method} - Error: {exception}',

@@ -26,6 +26,8 @@ use AthosCommerce\Feed\Api\Data\IndexingEntityInterface;
 use AthosCommerce\Feed\Model\Api\MagentoEntityInterface;
 use Magento\Framework\Api\SearchCriteriaBuilderFactory;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
+use AthosCommerce\Feed\Model\ResourceModel\IndexingEntity as IndexingEntityResource;
+use AthosCommerce\Feed\Validator\IndexingEntityValidator;
 
 class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
 {
@@ -41,21 +43,35 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
      * @var AthosCommerceLogger
      */
     private $logger;
+    /**
+     * @var IndexingEntityResource
+     */
+    private $indexingEntityResource;
+    /**
+     * @var IndexingEntityValidator
+     */
+    private $indexingEntityValidator;
 
     /**
      * @param IndexingEntityRepositoryInterface $indexingEntityRepository
      * @param SearchCriteriaBuilderFactory $searchCriteriaBuilderFactory
      * @param AthosCommerceLogger $logger
+     * @param IndexingEntityResource $indexingEntityResource
+     * @param IndexingEntityValidator $indexingEntityValidator
      */
     public function __construct(
         IndexingEntityRepositoryInterface $indexingEntityRepository,
         SearchCriteriaBuilderFactory      $searchCriteriaBuilderFactory,
-        AthosCommerceLogger               $logger
+        AthosCommerceLogger               $logger,
+        IndexingEntityResource            $indexingEntityResource,
+        IndexingEntityValidator           $indexingEntityValidator
     )
     {
         $this->searchCriteriaBuilderFactory = $searchCriteriaBuilderFactory;
         $this->indexingEntityRepository = $indexingEntityRepository;
         $this->logger = $logger;
+        $this->indexingEntityResource = $indexingEntityResource;
+        $this->indexingEntityValidator = $indexingEntityValidator;
     }
 
     /**
@@ -66,14 +82,29 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
      */
     public function execute(string $type, $magentoEntities): void
     {
+        $magentoEntityIds = [];
         try {
-            $magentoEntityIds = [];
+            $rows = [];
             foreach ($magentoEntities as $magentoEntity) {
                 $magentoEntityIds[] = $magentoEntity->getEntityId();
 
                 $indexingEntity = $this->createIndexingEntity($type, $magentoEntity);
-                $this->indexingEntityRepository->save($indexingEntity);
+                if (!$this->indexingEntityValidator->isValid($indexingEntity)) {
+                    $this->logger->error(
+                        'Method: {method} - Invalid indexing entity: {messages}',
+                        [
+                            'method' => __METHOD__,
+                            'messages' => implode('; ', $this->indexingEntityValidator->getMessages()),
+                            'targetId' => $magentoEntity->getEntityId(),
+                        ],
+                    );
+                    continue;
+                }
+                $rows[] = $this->toRow($indexingEntity);
             }
+            // Chunked multi-row INSERT instead of a save and reload per row. A row that exists
+            // already (e.g. added meanwhile by another process) is kept and no longer aborts the batch.
+            $this->indexingEntityResource->insertRows($rows);
         } catch (\Exception $exception) {
             $this->logger->error(
                 'Method: {method} - Error: {exception}',
@@ -84,6 +115,28 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
                 ],
             );
         }
+    }
+
+    /**
+     * Table row for a new indexing entity; every row has the same columns, as a multi-row insert needs.
+     *
+     * @param IndexingEntityInterface $indexingEntity
+     * @return array<string, mixed>
+     */
+    private function toRow(IndexingEntityInterface $indexingEntity): array
+    {
+        return [
+            IndexingEntity::TARGET_ENTITY_TYPE => $indexingEntity->getTargetEntityType(),
+            IndexingEntity::TARGET_ENTITY_SUBTYPE => $indexingEntity->getTargetEntitySubtype(),
+            IndexingEntity::TARGET_ID => (int)$indexingEntity->getTargetId(),
+            IndexingEntity::TARGET_PARENT_ID => $indexingEntity->getTargetParentId() !== null
+                ? (int)$indexingEntity->getTargetParentId()
+                : null,
+            IndexingEntity::SITE_ID => $indexingEntity->getSiteId(),
+            IndexingEntity::IS_INDEXABLE => $indexingEntity->getIsIndexable() ? 1 : 0,
+            IndexingEntity::NEXT_ACTION => (string)$indexingEntity->getNextAction(),
+            IndexingEntity::LAST_ACTION => (string)$indexingEntity->getLastAction(),
+        ];
     }
 
     /**

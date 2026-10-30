@@ -68,11 +68,15 @@ class LogFileReaderTest extends TestCase
                 // phpcs:ignore Magento2.Functions.DiscouragedFunction.Discouraged
                 return feof($resource);
             });
+        // Like Magento's File driver: no line left (end of a file ending with a line break) throws.
         $this->fileDriverMock->method('fileReadLine')
             ->willReturnCallback(static function ($resource, int $length, ?string $ending = null): string {
                 // phpcs:ignore Magento2.Functions.DiscouragedFunction.Discouraged
                 $line = stream_get_line($resource, $length, $ending ?? "\n");
-                return $line === false ? '' : $line;
+                if ($line === false) {
+                    throw new FileSystemException(__('File cannot be read'));
+                }
+                return $line;
             });
         $this->fileDriverMock->method('fileClose')
             ->willReturnCallback(static function ($resource): bool {
@@ -171,5 +175,82 @@ class LogFileReaderTest extends TestCase
 
         $this->assertSame('', $result);
     }
-}
 
+    /**
+     * A huge lastLines is limited to maxLines, for the plain tail read and for a filtered read.
+     */
+    public function testLastLinesIsLimitedToMaxLines(): void
+    {
+        file_put_contents($this->logFilePath, $this->numberedLines(10, 'INFO'));
+        $reader = $this->createReader(3, LogFileReader::DEFAULT_MAX_OUTPUT_BYTES);
+
+        $this->assertSame("INFO 8\nINFO 9\nINFO 10", $reader->read($this->logFilePath, false, 1000000));
+        $this->assertSame(
+            "INFO 8\nINFO 9\nINFO 10",
+            $reader->read($this->logFilePath, false, 1000000, 0, 0, 'INFO')
+        );
+    }
+
+    /**
+     * An open line range (endLine = 0) or a very wide one returns at most maxLines lines from its start.
+     */
+    public function testLineRangeIsLimitedToMaxLines(): void
+    {
+        file_put_contents($this->logFilePath, $this->numberedLines(10, 'INFO'));
+        $reader = $this->createReader(3, LogFileReader::DEFAULT_MAX_OUTPUT_BYTES);
+
+        $this->assertSame("INFO 2\nINFO 3\nINFO 4", $reader->read($this->logFilePath, false, 100, 2, 0));
+        $this->assertSame("INFO 5\nINFO 6\nINFO 7", $reader->read($this->logFilePath, false, 100, 5, 1000000));
+        $this->assertSame("INFO 1\nINFO 2", $reader->read($this->logFilePath, false, 100, 1, 2));
+    }
+
+    /**
+     * The output size is limited too: a tail read keeps the newest lines, a line range the first ones.
+     */
+    public function testOutputIsLimitedToMaxOutputBytes(): void
+    {
+        // Every line is 7 bytes plus the line break, so 20 bytes fit 2 lines.
+        file_put_contents($this->logFilePath, $this->numberedLines(9, 'ERROR'));
+        $reader = $this->createReader(100, 20);
+
+        $this->assertSame("ERROR 8\nERROR 9", $reader->read($this->logFilePath, false, 100));
+        $this->assertSame("ERROR 8\nERROR 9", $reader->read($this->logFilePath, false, 100, 0, 0, 'ERROR'));
+        $this->assertSame("ERROR 3\nERROR 4", $reader->read($this->logFilePath, false, 100, 3, 0));
+    }
+
+    /**
+     * A filtered read of a log ending with a line break (every Monolog file) returns the matches.
+     */
+    public function testFilteredReadOfFileEndingWithLineBreak(): void
+    {
+        file_put_contents($this->logFilePath, "[2025-01-15T10:00:00+00:00] INFO a\n[2025-01-15T11:00:00+00:00] ERROR b\n");
+        $this->loggerMock->expects($this->never())->method('error');
+
+        $this->assertSame('[2025-01-15T11:00:00+00:00] ERROR b', $this->reader->read($this->logFilePath, false, 100, 0, 0, 'ERROR'));
+        $this->assertSame(
+            "[2025-01-15T10:00:00+00:00] INFO a\n[2025-01-15T11:00:00+00:00] ERROR b",
+            $this->reader->read($this->logFilePath, false, 100, 1, 0)
+        );
+    }
+
+    /**
+     * @param int $maxLines
+     * @param int $maxOutputBytes
+     * @return LogFileReader
+     */
+    private function createReader(int $maxLines, int $maxOutputBytes): LogFileReader
+    {
+        return new LogFileReader($this->fileDriverMock, $this->loggerMock, $maxLines, $maxOutputBytes);
+    }
+
+    /**
+     * @param int $count
+     * @param string $prefix
+     * @return string
+     */
+    private function numberedLines(int $count, string $prefix): string
+    {
+        return implode("\n", array_map(static fn (int $number): string => $prefix . ' ' . $number, range(1, $count)))
+            . "\n";
+    }
+}

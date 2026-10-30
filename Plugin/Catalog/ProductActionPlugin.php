@@ -39,6 +39,11 @@ use Magento\Store\Model\StoreManagerInterface;
  */
 class ProductActionPlugin
 {
+    /**
+     * Products handled per chunk of a mass action.
+     */
+    private const PRODUCT_CHUNK_SIZE = 500;
+
     private const SCOPE_STORE = 0;
     private const SCOPE_WEBSITE = 1;
     private const SCOPE_GLOBAL = 2;
@@ -242,6 +247,23 @@ class ProductActionPlugin
      * @return void
      */
     private function queueForStore(array $productIds, StoreInterface $store, bool $addMissingRows = false): void
+    {
+        // A mass action can cover the whole catalog: work in chunks so the next-action lookup and
+        // the indexing updates stay bounded per statement and in memory.
+        foreach (array_chunk($productIds, self::PRODUCT_CHUNK_SIZE) as $chunk) {
+            $this->queueChunkForStore($chunk, $store, $addMissingRows);
+        }
+    }
+
+    /**
+     * Upsert or Delete one chunk of products on the store's site.
+     *
+     * @param int[] $productIds
+     * @param StoreInterface $store
+     * @param bool $addMissingRows
+     * @return void
+     */
+    private function queueChunkForStore(array $productIds, StoreInterface $store, bool $addMissingRows): void
     {
         $siteId = $this->siteProvider->getSiteId((int)$store->getId());
         $byAction = [];
