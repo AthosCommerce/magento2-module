@@ -347,6 +347,7 @@ class AllVariantsProviderTest extends TestCase
     {
         $child = $this->createProductMock(11, 'simple', 'child-1');
         $this->parentVariantResolverMock->method('getParentProduct')->willReturn(null);
+        $this->stockResolverMock->expects($this->never())->method('resolve');
         $this->stockProviderMock->expects($this->never())->method('getStock');
 
         $result = $this->provider->getData([['product_model' => $child]], $this->createSpecificationMock());
@@ -359,6 +360,7 @@ class AllVariantsProviderTest extends TestCase
         $standalone = $this->createProductMock(11, 'simple', 'standalone');
         $configurable = $this->createProductMock(100, Constant::CONFIGURABLE_TYPE, 'parent');
         $this->parentVariantResolverMock->expects($this->never())->method('getParentProduct');
+        $this->stockResolverMock->expects($this->never())->method('resolve');
         $this->stockProviderMock->expects($this->never())->method('getStock');
 
         $result = $this->provider->getData(
