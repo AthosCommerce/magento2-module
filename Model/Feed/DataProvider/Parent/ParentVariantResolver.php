@@ -21,6 +21,7 @@ namespace AthosCommerce\Feed\Model\Feed\DataProvider\Parent;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Context\ParentRelationsContext;
 use Magento\Catalog\Model\Product;
+use Magento\Eav\Model\Entity\Attribute\AbstractAttribute;
 
 class ParentVariantResolver
 {
@@ -33,6 +34,13 @@ class ParentVariantResolver
      * @var AthosCommerceLogger
      */
     private $logger;
+
+    /**
+     * Option labels by "attributeId:storeId" => [optionId => label]
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    private $optionLabelCache = [];
 
     /**
      * @param ParentRelationsContext $parentRelationsContext
@@ -172,7 +180,7 @@ class ParentVariantResolver
 
             // Fall back to EAV text resolution if the value is an option ID or missing text
             if ($value !== null && is_numeric($value)) {
-                $valueText = $attr->getSource() ? $attr->getSource()->getOptionText($value) : null;
+                $valueText = $this->getOptionLabel($attr, $value);
                 $value = $valueText !== false && $valueText !== null ? $valueText : $childProduct->getAttributeText($attrCode);
             } elseif ($value === null) {
                 $value = $childProduct->getAttributeText($attrCode);
@@ -184,6 +192,52 @@ class ParentVariantResolver
         }
 
         return $variantOptions;
+    }
+
+    /**
+     * Option label for an option ID, read from the attribute's option list loaded once per attribute and store.
+     *
+     * Source::getOptionText() runs one query per call, which made variant option lookups grow with
+     * (number of siblings)^2 per configurable family.
+     *
+     * @param AbstractAttribute|mixed $attribute
+     * @param mixed $optionId
+     * @return string|false|null
+     */
+    private function getOptionLabel($attribute, $optionId)
+    {
+        $source = $attribute->getSource();
+        if (!$source) {
+            return null;
+        }
+        if (!$attribute instanceof AbstractAttribute) {
+            return $source->getOptionText($optionId);
+        }
+
+        $cacheKey = (int)$attribute->getId() . ':' . (int)$attribute->getStoreId();
+        if (!isset($this->optionLabelCache[$cacheKey])) {
+            $labels = [];
+            foreach ($source->getAllOptions(false) as $option) {
+                if (isset($option['value']) && is_scalar($option['value']) && is_scalar($option['label'] ?? null)) {
+                    $labels[(string)$option['value']] = (string)$option['label'];
+                }
+            }
+            $this->optionLabelCache[$cacheKey] = $labels;
+        }
+
+        $label = $this->optionLabelCache[$cacheKey][(string)$optionId] ?? '';
+
+        return $label !== '' ? $label : $source->getOptionText($optionId);
+    }
+
+    /**
+     * Clear option labels cached during a feed run.
+     *
+     * @return void
+     */
+    public function reset(): void
+    {
+        $this->optionLabelCache = [];
     }
 
     /**

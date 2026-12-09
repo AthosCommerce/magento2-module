@@ -22,19 +22,17 @@ use AthosCommerce\Feed\Api\Data\FeedSpecificationInterface;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Parent\Constant;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Parent\ParentVariantResolver;
+use AthosCommerce\Feed\Model\Feed\DataProvider\Stock\StockResolverInterface;
 use AthosCommerce\Feed\Model\Feed\DataProviderInterface;
 use Magento\Catalog\Model\Product;
-use Magento\CatalogInventory\Api\StockRegistryInterface;
+use Magento\CatalogInventory\Api\StockConfigurationInterface;
+use Magento\CatalogInventory\Api\StockItemCriteriaInterfaceFactory;
+use Magento\CatalogInventory\Api\StockItemRepositoryInterface;
 use Magento\Framework\Exception\LocalizedException;
 
 class AllVariantsProvider implements DataProviderInterface
 {
     public const FIELD_KEY_ALL_VARIANTS = 'all_variants';
-
-    /**
-     * @var StockRegistryInterface
-     */
-    private $stockRegistry;
 
     /**
      * @var AthosCommerceLogger
@@ -46,15 +44,57 @@ class AllVariantsProvider implements DataProviderInterface
      */
     private $parentVariantResolver;
 
+    /**
+     * @var StockResolverInterface
+     */
+    private $stockResolver;
+
+    /**
+     * @var StockItemCriteriaInterfaceFactory
+     */
+    private $stockItemCriteriaFactory;
+
+    /**
+     * @var StockItemRepositoryInterface
+     */
+    private $stockItemRepository;
+
+    /**
+     * @var StockConfigurationInterface
+     */
+    private $stockConfiguration;
+
+    /**
+     * Variant rows by parent ID for the current fetch. Every sibling of a family gets the same list,
+     * so it is built once per parent instead of once per sibling row.
+     *
+     * @var array<int, array>
+     */
+    private $variantRowsCache = [];
+
+    /**
+     * @param AthosCommerceLogger $logger
+     * @param ParentVariantResolver $parentVariantResolver
+     * @param StockResolverInterface $stockResolver
+     * @param StockItemCriteriaInterfaceFactory $stockItemCriteriaFactory
+     * @param StockItemRepositoryInterface $stockItemRepository
+     * @param StockConfigurationInterface $stockConfiguration
+     */
     public function __construct(
-        AthosCommerceLogger    $logger,
-        ParentVariantResolver  $parentVariantResolver,
-        StockRegistryInterface $stockRegistry
+        AthosCommerceLogger               $logger,
+        ParentVariantResolver             $parentVariantResolver,
+        StockResolverInterface            $stockResolver,
+        StockItemCriteriaInterfaceFactory $stockItemCriteriaFactory,
+        StockItemRepositoryInterface      $stockItemRepository,
+        StockConfigurationInterface       $stockConfiguration
     )
     {
         $this->logger = $logger;
         $this->parentVariantResolver = $parentVariantResolver;
-        $this->stockRegistry = $stockRegistry;
+        $this->stockResolver = $stockResolver;
+        $this->stockItemCriteriaFactory = $stockItemCriteriaFactory;
+        $this->stockItemRepository = $stockItemRepository;
+        $this->stockConfiguration = $stockConfiguration;
     }
 
     /**
@@ -78,7 +118,9 @@ class AllVariantsProvider implements DataProviderInterface
             return $products;
         }
 
-        foreach ($products as &$product) {
+        $parentIdByRow = [];
+        $parentsToBuild = [];
+        foreach ($products as $index => $product) {
             /** @var Product|null $productModel */
             $productModel = $product['product_model'] ?? null;
 
@@ -92,22 +134,24 @@ class AllVariantsProvider implements DataProviderInterface
             }
 
             $parentProduct = $this->parentVariantResolver->getParentProduct($productModel);
-
             if (!$parentProduct) {
-                $product[self::FIELD_KEY_ALL_VARIANTS] = [];
+                $parentIdByRow[$index] = null;
                 continue;
             }
 
-            $allVariants = [];
-            $childProducts = $this->parentVariantResolver->getChildProducts($parentProduct);
-
-            foreach ($childProducts as $child) {
-                $variantOptions = $this->parentVariantResolver->getVariantOptions($parentProduct, $child);
-
-                $allVariants[] = $this->buildVariantRow($child, $variantOptions);
+            $parentId = (int)$parentProduct->getId();
+            $parentIdByRow[$index] = $parentId;
+            if (!isset($this->variantRowsCache[$parentId])) {
+                $parentsToBuild[$parentId] = $parentProduct;
             }
+        }
 
-            $product[self::FIELD_KEY_ALL_VARIANTS] = $allVariants;
+        $this->buildVariantRows($parentsToBuild, $feedSpecification);
+
+        foreach ($parentIdByRow as $index => $parentId) {
+            $products[$index][self::FIELD_KEY_ALL_VARIANTS] = $parentId !== null
+                ? ($this->variantRowsCache[$parentId] ?? [])
+                : [];
         }
         $this->logger->info('[AllVariantsProvider] Completed');
 
@@ -115,17 +159,127 @@ class AllVariantsProvider implements DataProviderInterface
     }
 
     /**
+     * Build the variant list once per parent, with one stock lookup of each kind for all children in the batch.
+     *
+     * @param Product[] $parents
+     * @param FeedSpecificationInterface $feedSpecification
+     * @return void
+     */
+    private function buildVariantRows(array $parents, FeedSpecificationInterface $feedSpecification): void
+    {
+        if (!$parents) {
+            return;
+        }
+
+        $childrenByParent = [];
+        $childIds = [];
+        foreach ($parents as $parentId => $parentProduct) {
+            $childrenByParent[$parentId] = $this->parentVariantResolver->getChildProducts($parentProduct);
+            foreach ($childrenByParent[$parentId] as $child) {
+                $childId = (int)$child->getId();
+                if ($childId > 0) {
+                    $childIds[$childId] = $childId;
+                }
+            }
+        }
+
+        $childIds = array_values($childIds);
+        $salableStock = $this->getSalableStock($childIds, $feedSpecification);
+        $inventoryQty = $this->getInventoryQty($childIds);
+
+        foreach ($parents as $parentId => $parentProduct) {
+            $allVariants = [];
+            foreach ($childrenByParent[$parentId] as $child) {
+                $childId = (int)$child->getId();
+                $allVariants[] = $this->buildVariantRow(
+                    $child,
+                    $this->parentVariantResolver->getVariantOptions($parentProduct, $child),
+                    (int)($inventoryQty[$childId] ?? 0),
+                    (int)($salableStock[$childId]['qty'] ?? 0)
+                );
+            }
+            $this->variantRowsCache[$parentId] = $allVariants;
+        }
+    }
+
+    /**
+     * Stock from the same provider (MSI or legacy) that fills the variant row stock_qty,
+     * so salable_quantity matches stock_qty (reservation adjusted on MSI).
+     *
+     * @param int[] $productIds
+     * @param FeedSpecificationInterface $feedSpecification
+     * @return array<int, array>
+     */
+    private function getSalableStock(array $productIds, FeedSpecificationInterface $feedSpecification): array
+    {
+        if (!$productIds) {
+            return [];
+        }
+
+        try {
+            return $this->stockResolver
+                ->resolve((bool)$feedSpecification->getIsMsiEnabled())
+                ->getStock($productIds);
+        } catch (\Throwable $exception) {
+            $this->logger->error('[AllVariantsProvider] Could not load variant salable stock', [
+                'method' => __METHOD__,
+                'message' => $exception->getMessage(),
+                'productIds' => $productIds,
+            ]);
+
+            return [];
+        }
+    }
+
+    /**
+     * Raw cataloginventory_stock_item qty (no reservations) for inventory_quantity, loaded in one query.
+     * Same value StockRegistryInterface::getStockItem()->getQty() returned per child before.
+     *
+     * @param int[] $productIds
+     * @return array<int, float>
+     */
+    private function getInventoryQty(array $productIds): array
+    {
+        if (!$productIds) {
+            return [];
+        }
+
+        try {
+            $criteria = $this->stockItemCriteriaFactory->create();
+            $criteria->setScopeFilter($this->stockConfiguration->getDefaultScopeId());
+            $criteria->setProductsFilter($productIds);
+
+            $result = [];
+            foreach ($this->stockItemRepository->getList($criteria)->getItems() as $stockItem) {
+                $result[(int)$stockItem->getProductId()] = (float)$stockItem->getQty();
+            }
+
+            return $result;
+        } catch (\Throwable $exception) {
+            $this->logger->error('[AllVariantsProvider] Could not load variant inventory quantity', [
+                'method' => __METHOD__,
+                'message' => $exception->getMessage(),
+                'productIds' => $productIds,
+            ]);
+
+            return [];
+        }
+    }
+
+    /**
      * @param Product $child
      * @param array $variantOptions
+     * @param int $inventoryQuantity
+     * @param int $salableQuantity
      * @return array
      */
     private function buildVariantRow(
         Product $child,
-        array   $variantOptions = []
+        array   $variantOptions,
+        int     $inventoryQuantity,
+        int     $salableQuantity
     ): array
     {
-        $stockItem = $this->stockRegistry->getStockItem((int)$child->getId());
-
         return [
             'mappings' => [
                 'core' => [
@@ -138,7 +292,8 @@ class AllVariantsProvider implements DataProviderInterface
             ],
             'options' => $variantOptions,
             'attributes' => [
-                'inventory_quantity' => (int)$stockItem->getQty(),
+                'inventory_quantity' => $inventoryQuantity,
+                'salable_quantity' => $salableQuantity,
                 'title' => !empty($variantOptions)
                     ? implode(' / ', array_column($variantOptions, 'value'))
                     : (string)$child->getName(),
@@ -149,11 +304,11 @@ class AllVariantsProvider implements DataProviderInterface
 
     public function reset(): void
     {
-        // No state to reset in this provider
+        $this->variantRowsCache = [];
     }
 
     public function resetAfterFetchItems(): void
     {
-        // No state to reset after fetching items in this provider
+        $this->variantRowsCache = [];
     }
 }

@@ -21,6 +21,7 @@ namespace AthosCommerce\Feed\Model;
 use AthosCommerce\Feed\Api\Data\FeedSpecificationInterface;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Context\ParentRelationsContext;
+use AthosCommerce\Feed\Model\Feed\DataProvider\Parent\ParentVariantResolver;
 use AthosCommerce\Feed\Model\Feed\DataProviderInterface;
 use AthosCommerce\Feed\Model\Feed\DataProviderPool;
 use AthosCommerce\Feed\Model\Feed\Filter\FeedItemFilterPool;
@@ -66,6 +67,11 @@ class ItemsGenerator
     private $logger;
 
     /**
+     * @var ParentVariantResolver
+     */
+    private $parentVariantResolver;
+
+    /**
      * @param DataProviderPool $dataProviderPool
      * @param SystemFieldsList $systemFieldsList
      * @param MetadataPool $metadataPool
@@ -74,6 +80,7 @@ class ItemsGenerator
      * @param FeedItemFilterPool $feedItemFilterPool
      * @param RowResolverPool $rowResolverPool
      * @param AthosCommerceLogger $logger
+     * @param ParentVariantResolver $parentVariantResolver
      */
     public function __construct(
         DataProviderPool       $dataProviderPool,
@@ -83,7 +90,8 @@ class ItemsGenerator
         ProductTypeIdInterface $productTypeId,
         FeedItemFilterPool     $feedItemFilterPool,
         RowResolverPool        $rowResolverPool,
-        AthosCommerceLogger    $logger
+        AthosCommerceLogger    $logger,
+        ParentVariantResolver  $parentVariantResolver
     ) {
         $this->dataProviderPool = $dataProviderPool;
         $this->systemFieldsList = $systemFieldsList;
@@ -93,6 +101,7 @@ class ItemsGenerator
         $this->feedItemFilterPool = $feedItemFilterPool;
         $this->rowResolverPool = $rowResolverPool;
         $this->logger = $logger;
+        $this->parentVariantResolver = $parentVariantResolver;
     }
 
     /**
@@ -210,6 +219,8 @@ class ItemsGenerator
         foreach ($dataProviders as $dataProvider) {
             $dataProvider->reset();
         }
+        // Shared by several data providers; cleared here because providers for ignored fields are not reset.
+        $this->parentVariantResolver->reset();
     }
 
     /**
