@@ -512,12 +512,6 @@ class AllVariantsProviderTest extends TestCase
         $this->assertSame(3, $attributes['salable_quantity']);
     }
 
-    public function testResetClearsVariantRowsAndResolverOptionLabels(): void
-    {
-        $this->parentVariantResolverMock->expects($this->once())->method('reset');
-
-        $this->provider->reset();
-    }
 
     /**
      * @param StockResolverInterface|MockObject $stockResolver

@@ -305,7 +305,6 @@ class AllVariantsProvider implements DataProviderInterface
     public function reset(): void
     {
         $this->variantRowsCache = [];
-        $this->parentVariantResolver->reset();
     }
 
     public function resetAfterFetchItems(): void
