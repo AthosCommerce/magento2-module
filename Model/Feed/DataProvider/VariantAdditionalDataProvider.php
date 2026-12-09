@@ -22,9 +22,11 @@ use AthosCommerce\Feed\Api\Data\FeedSpecificationInterface;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Parent\Constant;
 use AthosCommerce\Feed\Model\Feed\DataProvider\Parent\ParentVariantResolver;
+use AthosCommerce\Feed\Model\Feed\DataProvider\Stock\StockResolverInterface;
 use AthosCommerce\Feed\Model\Feed\DataProviderInterface;
 use Magento\Catalog\Api\Data\ProductInterface;
 use Magento\Catalog\Model\Product;
+use Magento\Catalog\Model\Product\Attribute\Source\Status;
 use Magento\Framework\EntityManager\MetadataPool;
 
 class VariantAdditionalDataProvider implements DataProviderInterface
@@ -32,6 +34,23 @@ class VariantAdditionalDataProvider implements DataProviderInterface
     public const FIELD_KEY = '__variant_additional_data';
     private const MAX_ADDITIONAL_FIELDS = 5;
     private const DEFAULT_VARIANT_LIMIT = 200;
+
+    /**
+     * Stock fields resolved from the same stock provider as the variant's own feed row
+     * (see StockProvider), instead of the raw child model data which never holds them.
+     * field => [stock data key, cast]
+     */
+    private const STOCK_FIELD_MAP = [
+        'in_stock' => ['in_stock', 'int'],
+        '__in_stock' => ['in_stock', 'bool'],
+        'stock_qty' => ['qty', 'float'],
+        'is_stock_managed' => ['is_stock_managed', 'int'],
+        // Magento native aliases
+        'is_in_stock' => ['in_stock', 'int'],
+        'stock_status' => ['in_stock', 'int'],
+        'quantity_and_stock_status' => ['in_stock', 'int'],
+        'qty' => ['qty', 'float'],
+    ];
 
     /**
      * @var ParentVariantResolver
@@ -49,23 +68,45 @@ class VariantAdditionalDataProvider implements DataProviderInterface
     private $logger;
 
     /**
+     * @var StockResolverInterface
+     */
+    private $stockResolver;
+
+    /**
      * @var array<string, array>
      */
     private $variantRowsCache = [];
 
     /**
+     * Stock data of child products for the current batch, keyed by product id
+     *
+     * @var array<int, array>
+     */
+    private $childStockData = [];
+
+    /**
+     * Child products per parent for the current batch, so they are fetched once for stock and row building
+     *
+     * @var array<string, array>
+     */
+    private $childProductsCache = [];
+
+    /**
      * @param ParentVariantResolver $parentVariantResolver
      * @param MetadataPool $metadataPool
      * @param AthosCommerceLogger $logger
+     * @param StockResolverInterface $stockResolver
      */
     public function __construct(
         ParentVariantResolver $parentVariantResolver,
         MetadataPool $metadataPool,
-        AthosCommerceLogger $logger
+        AthosCommerceLogger $logger,
+        StockResolverInterface $stockResolver
     ) {
         $this->parentVariantResolver = $parentVariantResolver;
         $this->metadataPool = $metadataPool;
         $this->logger = $logger;
+        $this->stockResolver = $stockResolver;
     }
 
     /**
@@ -91,7 +132,15 @@ class VariantAdditionalDataProvider implements DataProviderInterface
             'variantLimit' => $variantLimit,
         ]);
 
-        foreach ($products as &$product) {
+        $resolvedParents = $this->loadChildStockData(
+            $products,
+            $feedSpecification,
+            $linkField,
+            $additionalFields,
+            $variantLimit
+        );
+
+        foreach ($products as $index => &$product) {
             $productModel = $product['product_model'] ?? null;
             if (!$productModel instanceof Product) {
                 continue;
@@ -107,7 +156,8 @@ class VariantAdditionalDataProvider implements DataProviderInterface
                 $productModel,
                 $linkField,
                 $additionalFields,
-                $variantLimit
+                $variantLimit,
+                array_key_exists($index, $resolvedParents) ? $resolvedParents[$index] : false
             );
 
             if ($variantAdditionalData !== []) {
@@ -136,6 +186,7 @@ class VariantAdditionalDataProvider implements DataProviderInterface
      * @param string $linkField
      * @param array $additionalFields
      * @param int $variantLimit
+     * @param Product|null|false $resolvedParent parent already resolved by loadChildStockData(), false if not
      * @return array
      */
     private function buildProductVariantAdditionalData(
@@ -143,10 +194,13 @@ class VariantAdditionalDataProvider implements DataProviderInterface
         Product $productModel,
         string $linkField,
         array $additionalFields,
-        int $variantLimit
+        int $variantLimit,
+        $resolvedParent = false
     ): array {
         try {
-            $parentProduct = $this->resolveParentProduct($row, $productModel);
+            $parentProduct = $resolvedParent !== false
+                ? $resolvedParent
+                : $this->resolveParentProduct($row, $productModel);
 
             if (!$parentProduct instanceof Product || !$this->isSupportedParentType($parentProduct)) {
                 return [];
@@ -209,10 +263,7 @@ class VariantAdditionalDataProvider implements DataProviderInterface
             return $this->variantRowsCache[$cacheKey];
         }
 
-        $childProducts = $this->parentVariantResolver->getChildProducts($parentProduct);
-        if (count($childProducts) > $variantLimit) {
-            $childProducts = array_slice($childProducts, 0, $variantLimit);
-        }
+        $childProducts = $this->getLimitedChildProducts($parentProduct, $variantLimit);
 
         foreach ($childProducts as $childProduct) {
             if ($childProduct instanceof Product) {
@@ -239,20 +290,173 @@ class VariantAdditionalDataProvider implements DataProviderInterface
         array $additionalFields
     ): array {
         $options = $this->getOptions($childProduct, $parentProduct);
+        $stockData = $this->childStockData[(int)$childProduct->getId()] ?? null;
 
         $row = [
             'variant_id' => $this->getVariantId($childProduct, $linkField),
             'options'    => $options === [] ? '{}' : $options,
-            'available'  => (bool)$childProduct->isAvailable(),
+            'available'  => $this->isVariantAvailable($childProduct, $stockData),
         ];
 
         foreach ($additionalFields as $field) {
             if (!array_key_exists($field, $row)) {
-                $row[$field] = $this->getAdditionalFieldValue($childProduct, $field);
+                $row[$field] = $this->getAdditionalFieldValue($childProduct, $field, $stockData);
             }
         }
 
         return $row;
+    }
+
+    /**
+     * A variant is available when it is in stock (same value as its own feed row in_stock) and not disabled.
+     * Falls back to Magento's isAvailable() only when no stock data could be resolved for the child.
+     *
+     * @param Product $childProduct
+     * @param array|null $stockData
+     * @return bool
+     */
+    private function isVariantAvailable(Product $childProduct, ?array $stockData): bool
+    {
+        if ($stockData === null || !array_key_exists('in_stock', $stockData)) {
+            return (bool)$childProduct->isAvailable();
+        }
+
+        if ((int)$childProduct->getStatus() === Status::STATUS_DISABLED) {
+            return false;
+        }
+
+        return (bool)$stockData['in_stock'];
+    }
+
+    /**
+     * Prefetch stock for every child that will be rendered in this batch, so variant stock values come from
+     * the same source as the variant's own feed row. Children already present in the batch reuse the values
+     * StockProvider put on their row; the rest are fetched with a single stock provider call.
+     *
+     * @param array $products
+     * @param FeedSpecificationInterface $feedSpecification
+     * @param string $linkField
+     * @param array $additionalFields
+     * @param int $variantLimit
+     * @return array<int|string, Product|null> resolved parent per row index, reused when building rows
+     */
+    private function loadChildStockData(
+        array $products,
+        FeedSpecificationInterface $feedSpecification,
+        string $linkField,
+        array $additionalFields,
+        int $variantLimit
+    ): array {
+        $this->childStockData = [];
+        $this->childProductsCache = [];
+        $childIds = [];
+        $visitedParents = [];
+        $resolvedParents = [];
+
+        foreach ($products as $index => $product) {
+            $productModel = $product['product_model'] ?? null;
+            if (!$productModel instanceof Product
+                || (bool)($product[Constant::IS_STANDALONE_PRODUCT_KEY] ?? false)
+            ) {
+                continue;
+            }
+
+            try {
+                $parentProduct = $this->resolveParentProduct($product, $productModel);
+                $resolvedParents[$index] = $parentProduct;
+                if (!$parentProduct instanceof Product || !$this->isSupportedParentType($parentProduct)) {
+                    continue;
+                }
+
+                $parentId = (int)$parentProduct->getId();
+                $cacheKey = $this->getVariantCacheKey($parentProduct, $linkField, $additionalFields, $variantLimit);
+                if (isset($visitedParents[$parentId]) || isset($this->variantRowsCache[$cacheKey])) {
+                    continue;
+                }
+                $visitedParents[$parentId] = true;
+
+                foreach ($this->getLimitedChildProducts($parentProduct, $variantLimit) as $childProduct) {
+                    if ($childProduct instanceof Product && (int)$childProduct->getId() > 0) {
+                        $childIds[(int)$childProduct->getId()] = (int)$childProduct->getId();
+                    }
+                }
+            } catch (\Throwable $exception) {
+                // buildProductVariantAdditionalData() logs the same failure for this row
+                continue;
+            }
+        }
+
+        if (!$childIds) {
+            return $resolvedParents;
+        }
+
+        $this->childStockData = $this->getStockFromRows($products, $childIds);
+        $missingIds = array_values(array_diff_key($childIds, $this->childStockData));
+        if (!$missingIds) {
+            return $resolvedParents;
+        }
+
+        try {
+            $stockProvider = $this->stockResolver->resolve((bool)$feedSpecification->getIsMsiEnabled());
+            $this->childStockData += $stockProvider->getStock($missingIds);
+        } catch (\Throwable $exception) {
+            $this->logger->error('[VariantAdditionalDataProvider] Failed to load variant stock data', [
+                'method' => __METHOD__,
+                'message' => $exception->getMessage(),
+                'childIds' => $missingIds,
+            ]);
+        }
+
+        return $resolvedParents;
+    }
+
+    /**
+     * Reuse stock values StockProvider already set on child rows that are part of this batch
+     *
+     * @param array $products
+     * @param array<int, int> $childIds
+     * @return array<int, array>
+     */
+    private function getStockFromRows(array $products, array $childIds): array
+    {
+        $result = [];
+        foreach ($products as $product) {
+            $productId = isset($product['entity_id']) ? (int)$product['entity_id'] : 0;
+            if (!isset($childIds[$productId])
+                || !array_key_exists('in_stock', $product)
+                || !array_key_exists('stock_qty', $product)
+                || !array_key_exists('is_stock_managed', $product)
+            ) {
+                continue;
+            }
+
+            $result[$productId] = [
+                'in_stock' => $product['in_stock'],
+                'qty' => $product['stock_qty'],
+                'is_stock_managed' => $product['is_stock_managed'],
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param Product $parentProduct
+     * @param int $variantLimit
+     * @return array
+     */
+    private function getLimitedChildProducts(Product $parentProduct, int $variantLimit): array
+    {
+        $cacheKey = $parentProduct->getId() . ':' . $variantLimit;
+        if (!isset($this->childProductsCache[$cacheKey])) {
+            $childProducts = $this->parentVariantResolver->getChildProducts($parentProduct);
+            if (count($childProducts) > $variantLimit) {
+                $childProducts = array_slice($childProducts, 0, $variantLimit);
+            }
+            $this->childProductsCache[$cacheKey] = $childProducts;
+        }
+
+        return $this->childProductsCache[$cacheKey];
     }
 
     /**
@@ -317,8 +521,21 @@ class VariantAdditionalDataProvider implements DataProviderInterface
         return $limit > 0 ? $limit : self::DEFAULT_VARIANT_LIMIT;
     }
 
-    private function getAdditionalFieldValue(Product $childProduct, string $field)
+    /**
+     * @param Product $childProduct
+     * @param string $field
+     * @param array|null $stockData
+     * @return mixed
+     */
+    private function getAdditionalFieldValue(Product $childProduct, string $field, ?array $stockData = null)
     {
+        if ($stockData !== null && isset(self::STOCK_FIELD_MAP[$field])) {
+            [$stockKey, $cast] = self::STOCK_FIELD_MAP[$field];
+            if (array_key_exists($stockKey, $stockData) && $stockData[$stockKey] !== null) {
+                return $this->castStockValue($stockData[$stockKey], $cast);
+            }
+        }
+
         $value = $childProduct->getData($field);
 
         if (is_scalar($value) || $value === null || is_array($value)) {
@@ -332,8 +549,29 @@ class VariantAdditionalDataProvider implements DataProviderInterface
         return null;
     }
 
+    /**
+     * Cast the same way StockProvider does for the variant's own row
+     *
+     * @param mixed $value
+     * @param string $cast
+     * @return bool|float|int
+     */
+    private function castStockValue($value, string $cast)
+    {
+        switch ($cast) {
+            case 'bool':
+                return (bool)$value;
+            case 'float':
+                return (float)$value;
+            default:
+                return (int)$value;
+        }
+    }
+
     public function reset(): void {
         $this->variantRowsCache = [];
+        $this->childStockData = [];
+        $this->childProductsCache = [];
     }
 
     public function resetAfterFetchItems(): void {
