@@ -27,7 +27,7 @@ use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 /**
  * Records that the given rows were sent (Upsert or Delete) by the sync worker.
  *
- * Runs as two UPDATE statements per chunk instead of loading and saving every row: the worker
+ * Runs as one UPDATE statement per chunk instead of loading and saving every row: the worker
  * marks up to a full run (hundreds of rows) every few minutes per store.
  */
 class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActionsActionInterface
@@ -79,21 +79,18 @@ class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActio
             IndexingEntity::IS_INDEXABLE . ' = ?' => 1,
         ];
         try {
-            // Rows queued for another action since they were sent keep that next action. This runs
-            // first so rows cleared by the second statement are not matched again.
-            $this->indexingEntityResource->updateRows(
-                $entityIds,
-                $data,
-                $where + [IndexingEntity::NEXT_ACTION . ' <> ?' => $lastAction],
-                $fieldIdentifier
+            // One statement, so the row cannot change between deciding and writing: the queued
+            // action is cleared only when it is the one just sent; a row queued for another action
+            // keeps it. Two separate UPDATEs (one per case) left a gap in which a row could be
+            // re-queued and then cleared by the second statement, so it was never sent again.
+            $connection = $this->indexingEntityResource->getConnection();
+            $nextActionColumn = $connection->quoteIdentifier(IndexingEntity::NEXT_ACTION);
+            $data[IndexingEntity::NEXT_ACTION] = new \Zend_Db_Expr(
+                $connection->quoteInto('CASE WHEN ' . $nextActionColumn . ' = ?', $lastAction)
+                . $connection->quoteInto(' THEN ?', Actions::NO_ACTION)
+                . ' ELSE ' . $nextActionColumn . ' END'
             );
-            // The action just sent was the queued one: nothing left to do for these rows.
-            $this->indexingEntityResource->updateRows(
-                $entityIds,
-                $data + [IndexingEntity::NEXT_ACTION => Actions::NO_ACTION],
-                $where + [IndexingEntity::NEXT_ACTION . ' = ?' => $lastAction],
-                $fieldIdentifier
-            );
+            $this->indexingEntityResource->updateRows($entityIds, $data, $where, $fieldIdentifier);
         } catch (\Exception $exception) {
             $this->logger->error(
                 'Method: {method}, Error: {message}',

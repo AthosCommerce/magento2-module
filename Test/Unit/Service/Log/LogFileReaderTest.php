@@ -219,6 +219,34 @@ class LogFileReaderTest extends TestCase
     }
 
     /**
+     * A single line longer than maxOutputBytes is cut to it, in every read mode, so the limit holds.
+     */
+    public function testSingleLineLongerThanMaxOutputBytesIsCut(): void
+    {
+        file_put_contents($this->logFilePath, "ERROR short\nERROR " . str_repeat('x', 50) . "\n");
+        $reader = $this->createReader(100, 10);
+
+        $this->assertSame('ERROR xxxx', $reader->read($this->logFilePath, false, 100));
+        $this->assertSame('ERROR xxxx', $reader->read($this->logFilePath, false, 100, 0, 0, 'xxx'));
+        $this->assertSame('ERROR xxxx', $reader->read($this->logFilePath, false, 100, 2, 0));
+    }
+
+    /**
+     * A cut never splits a multi-byte character: the output stays valid UTF-8 within the limit.
+     */
+    public function testCutLineStaysValidUtf8(): void
+    {
+        // "ERROR " is 6 bytes, every "é" 2 bytes: 9 bytes fit "ERROR é" (8 bytes), not half of the next "é".
+        file_put_contents($this->logFilePath, 'ERROR ' . str_repeat('é', 10) . "\n");
+        $reader = $this->createReader(100, 9);
+
+        $result = $reader->read($this->logFilePath, false, 100);
+
+        $this->assertSame('ERROR é', $result);
+        $this->assertTrue(mb_check_encoding($result, 'UTF-8'));
+    }
+
+    /**
      * A filtered read of a log ending with a line break (every Monolog file) returns the matches.
      */
     public function testFilteredReadOfFileEndingWithLineBreak(): void

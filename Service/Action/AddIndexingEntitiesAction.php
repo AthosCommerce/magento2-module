@@ -100,10 +100,15 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
                     );
                     continue;
                 }
-                $rows[] = $this->toRow($indexingEntity);
+                $rows[] = $this->toRow($indexingEntity, $magentoEntity->getEntityParentId());
+                // Write each full chunk right away: only one chunk of rows is held in memory.
+                if (count($rows) >= IndexingEntityResource::BULK_CHUNK_SIZE) {
+                    $this->indexingEntityResource->insertRows($rows);
+                    $rows = [];
+                }
             }
-            // Chunked multi-row INSERT instead of a save and reload per row. A row that exists
-            // already (e.g. added meanwhile by another process) is kept and no longer aborts the batch.
+            // Multi-row INSERT instead of a save and reload per row. A row that exists already
+            // (e.g. added meanwhile by another process) is kept and no longer aborts the batch.
             $this->indexingEntityResource->insertRows($rows);
         } catch (\Exception $exception) {
             $this->logger->error(
@@ -120,18 +125,22 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
     /**
      * Table row for a new indexing entity; every row has the same columns, as a multi-row insert needs.
      *
+     * The parent id is written as given (0 for a product without parent), like a repository save did.
+     * IndexingEntity::getTargetParentId() turns 0 into null, and NULL never matches in the unique key
+     * (target_entity_type, target_id, target_parent_id, site_id), so a NULL here would let the same
+     * product be inserted again next to its existing row with 0.
+     *
      * @param IndexingEntityInterface $indexingEntity
+     * @param int|null $targetParentId
      * @return array<string, mixed>
      */
-    private function toRow(IndexingEntityInterface $indexingEntity): array
+    private function toRow(IndexingEntityInterface $indexingEntity, ?int $targetParentId): array
     {
         return [
             IndexingEntity::TARGET_ENTITY_TYPE => $indexingEntity->getTargetEntityType(),
             IndexingEntity::TARGET_ENTITY_SUBTYPE => $indexingEntity->getTargetEntitySubtype(),
             IndexingEntity::TARGET_ID => (int)$indexingEntity->getTargetId(),
-            IndexingEntity::TARGET_PARENT_ID => $indexingEntity->getTargetParentId() !== null
-                ? (int)$indexingEntity->getTargetParentId()
-                : null,
+            IndexingEntity::TARGET_PARENT_ID => $targetParentId,
             IndexingEntity::SITE_ID => $indexingEntity->getSiteId(),
             IndexingEntity::IS_INDEXABLE => $indexingEntity->getIsIndexable() ? 1 : 0,
             IndexingEntity::NEXT_ACTION => (string)$indexingEntity->getNextAction(),

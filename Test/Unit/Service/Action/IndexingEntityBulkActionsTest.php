@@ -37,6 +37,7 @@ use Magento\Framework\Api\Search\FilterGroupBuilderFactory;
 use Magento\Framework\Api\SearchCriteria;
 use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SearchCriteriaBuilderFactory;
+use Magento\Framework\DB\Adapter\AdapterInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -152,29 +153,29 @@ class IndexingEntityBulkActionsTest extends TestCase
     }
 
     /**
-     * Marking sent rows: rows queued for another action keep it; rows whose queued action was sent
-     * are cleared. Both statements are limited to the site's indexable rows.
+     * Marking sent rows is one conditional UPDATE limited to the site's indexable rows: the queued
+     * action is cleared only when it is the one just sent, a row queued for another action keeps it.
+     * One statement leaves no gap in which a row re-queued meanwhile could be cleared.
      */
-    public function testMarkSentUpdatesInTwoStatements(): void
+    public function testMarkSentUpdatesInOneConditionalStatement(): void
     {
+        $this->resource->method('getConnection')->willReturn($this->connection());
         $action = new UpdateIndexingEntitiesActionsAction($this->resource, $this->createMock(AthosCommerceLogger::class));
 
         $action->execute([5, 6], 'site', Actions::UPSERT);
 
-        $this->assertCount(2, $this->updates);
+        $this->assertCount(1, $this->updates);
         [$ids, $data, $where, $idField] = $this->updates[0];
         $this->assertSame([5, 6], $ids);
         $this->assertSame('entity_id', $idField);
         $this->assertSame(Actions::UPSERT, $data[IndexingEntity::LAST_ACTION]);
-        $this->assertArrayNotHasKey(IndexingEntity::NEXT_ACTION, $data);
         $this->assertArrayNotHasKey(IndexingEntity::IS_INDEXABLE, $data);
+        $this->assertInstanceOf(\Zend_Db_Expr::class, $data[IndexingEntity::NEXT_ACTION]);
         $this->assertSame(
-            ['site_id = ?' => 'site', 'is_indexable = ?' => 1, 'next_action <> ?' => Actions::UPSERT],
-            $where
+            "CASE WHEN `next_action` = 'Upsert' THEN '' ELSE `next_action` END",
+            (string)$data[IndexingEntity::NEXT_ACTION]
         );
-        [, $data, $where] = $this->updates[1];
-        $this->assertSame(Actions::NO_ACTION, $data[IndexingEntity::NEXT_ACTION]);
-        $this->assertSame(Actions::UPSERT, $where['next_action = ?']);
+        $this->assertSame(['site_id = ?' => 'site', 'is_indexable = ?' => 1], $where);
     }
 
     /**
@@ -182,14 +183,39 @@ class IndexingEntityBulkActionsTest extends TestCase
      */
     public function testMarkSentDeleteMakesRowsNotIndexable(): void
     {
+        $this->resource->method('getConnection')->willReturn($this->connection());
         $action = new UpdateIndexingEntitiesActionsAction($this->resource, $this->createMock(AthosCommerceLogger::class));
 
         $action->execute([7], 'site', Actions::DELETE, IndexingEntity::TARGET_ID);
 
-        foreach ($this->updates as [$ids, $data, , $idField]) {
-            $this->assertSame(0, $data[IndexingEntity::IS_INDEXABLE]);
-            $this->assertSame(IndexingEntity::TARGET_ID, $idField);
-        }
+        $this->assertCount(1, $this->updates);
+        [, $data, , $idField] = $this->updates[0];
+        $this->assertSame(0, $data[IndexingEntity::IS_INDEXABLE]);
+        $this->assertSame(IndexingEntity::TARGET_ID, $idField);
+        $this->assertSame(
+            "CASE WHEN `next_action` = 'Delete' THEN '' ELSE `next_action` END",
+            (string)$data[IndexingEntity::NEXT_ACTION]
+        );
+    }
+
+    /**
+     * @return AdapterInterface|MockObject
+     */
+    private function connection()
+    {
+        $connection = $this->createMock(AdapterInterface::class);
+        $connection->method('quoteIdentifier')->willReturnCallback(
+            static function ($identifier): string {
+                return '`' . $identifier . '`';
+            }
+        );
+        $connection->method('quoteInto')->willReturnCallback(
+            static function (string $text, $value): string {
+                return str_replace('?', "'" . addslashes((string)$value) . "'", $text);
+            }
+        );
+
+        return $connection;
     }
 
     /**

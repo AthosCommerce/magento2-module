@@ -203,12 +203,15 @@ class LogFileReader
                 }
 
                 $matchedLineNumber++;
+                $line = $this->fitLine($line);
                 if ($hasLineRange) {
                     if ($matchedLineNumber < $startLine) {
                         continue;
                     }
+                    // $matchedBytes counts each kept line plus its "\n" separator, so adding this
+                    // line makes the response $matchedBytes + strlen($line) bytes long.
                     if ($matchedLineNumber > $endLine
-                        || $matchedBytes + strlen($line) + 1 > $this->maxOutputBytes
+                        || $matchedBytes + strlen($line) > $this->maxOutputBytes
                     ) {
                         break;
                     }
@@ -317,7 +320,26 @@ class LogFileReader
     }
 
     /**
-     * Drop the oldest lines until the content fits maxOutputBytes; the newest line is always kept.
+     * Shorten a line longer than maxOutputBytes, so even a single line keeps the response within it.
+     *
+     * Cut at a byte limit without splitting a multi-byte UTF-8 character; the start of the line,
+     * with its timestamp and level, is kept.
+     *
+     * @param string $line
+     * @return string
+     */
+    private function fitLine(string $line): string
+    {
+        if (strlen($line) <= $this->maxOutputBytes) {
+            return $line;
+        }
+
+        return mb_strcut($line, 0, $this->maxOutputBytes, 'UTF-8');
+    }
+
+    /**
+     * Drop the oldest lines until the content fits maxOutputBytes; the newest line is always kept,
+     * shortened to maxOutputBytes if it is longer.
      *
      * @param string[] $lines oldest first
      * @return string
@@ -327,11 +349,12 @@ class LogFileReader
         $bytes = 0;
         $kept = [];
         for ($index = count($lines) - 1; $index >= 0; $index--) {
-            $bytes += strlen($lines[$index]) + 1;
+            $line = $this->fitLine($lines[$index]);
+            $bytes += strlen($line) + 1;
             if ($kept && $bytes > $this->maxOutputBytes) {
                 break;
             }
-            $kept[] = $lines[$index];
+            $kept[] = $line;
         }
 
         return implode("\n", array_reverse($kept));
