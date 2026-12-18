@@ -283,6 +283,18 @@ class LogFileReader
             }
 
             $lines = preg_split('/\r\n|\n|\r/', $buffer) ?: [];
+            if ($position > 0) {
+                // The read stopped inside the file, so the oldest piece may start in the middle of a
+                // line. Drop it; it never fits anyway: the read stops on the byte limit only once the
+                // buffer is over it, and on the line count only with more lines than requested.
+                if (count($lines) > 1) {
+                    array_shift($lines);
+                } else {
+                    // Only the newest line was read and it is longer than maxOutputBytes: return its
+                    // start, with the timestamp and level, not bytes from its middle.
+                    return $this->readLineHead($handle, $position);
+                }
+            }
             if (count($lines) > $lastLines) {
                 $lines = array_slice($lines, -$lastLines);
             }
@@ -295,6 +307,41 @@ class LogFileReader
                 $this->logger->error('Error closing log file: ' . $e->getMessage());
             }
         }
+    }
+
+    /**
+     * The first maxOutputBytes of the line that contains $position, read from the line's start.
+     *
+     * Reads back one chunk at a time to find the start, so memory stays bounded however long the
+     * line is.
+     *
+     * @param resource $handle
+     * @param int $position a byte offset inside the line
+     * @return string
+     * @throws FileSystemException
+     */
+    private function readLineHead($handle, int $position): string
+    {
+        $lineStart = 0;
+        while ($position > 0) {
+            $readSize = min(self::TAIL_READ_CHUNK_BYTES, $position);
+            $position -= $readSize;
+            $this->fileDriver->fileSeek($handle, $position, SEEK_SET);
+            $chunk = $this->fileDriver->fileRead($handle, $readSize);
+            $lineBreak = strrpos($chunk, "\n");
+            if ($lineBreak !== false) {
+                $lineStart = $position + $lineBreak + 1;
+                break;
+            }
+        }
+
+        $this->fileDriver->fileSeek($handle, $lineStart, SEEK_SET);
+        // A few bytes more than the limit, so fitLine() can cut at a whole UTF-8 character
+        // (at most 4 bytes long).
+        $head = $this->fileDriver->fileRead($handle, $this->maxOutputBytes + 3);
+        $head = preg_split('/\r\n|\n|\r/', $head, 2)[0];
+
+        return $this->fitLine($head);
     }
 
     /**

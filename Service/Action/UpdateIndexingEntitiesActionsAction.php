@@ -71,9 +71,6 @@ class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActio
             IndexingEntity::LAST_ACTION => $lastAction,
             IndexingEntity::LAST_ACTION_TIMESTAMP => date('Y-m-d H:i:s'),
         ];
-        if ($lastAction === Actions::DELETE) {
-            $data[IndexingEntity::IS_INDEXABLE] = 0;
-        }
         $where = [
             IndexingEntity::SITE_ID . ' = ?' => $siteId,
             IndexingEntity::IS_INDEXABLE . ' = ?' => 1,
@@ -85,6 +82,17 @@ class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActio
             // re-queued and then cleared by the second statement, so it was never sent again.
             $connection = $this->indexingEntityResource->getConnection();
             $nextActionColumn = $connection->quoteIdentifier(IndexingEntity::NEXT_ACTION);
+            if ($lastAction === Actions::DELETE) {
+                // Only a row still queued for Delete becomes not indexable; a row re-queued for
+                // Upsert while the delete was being sent stays indexable, or its upsert is never sent.
+                // MySQL applies SET assignments left to right and later ones see earlier results, so
+                // this one MUST come before the next_action assignment below, which clears the value
+                // it checks.
+                $data[IndexingEntity::IS_INDEXABLE] = new \Zend_Db_Expr(
+                    $connection->quoteInto('CASE WHEN ' . $nextActionColumn . ' = ?', Actions::DELETE)
+                    . ' THEN 0 ELSE ' . $connection->quoteIdentifier(IndexingEntity::IS_INDEXABLE) . ' END'
+                );
+            }
             $data[IndexingEntity::NEXT_ACTION] = new \Zend_Db_Expr(
                 $connection->quoteInto('CASE WHEN ' . $nextActionColumn . ' = ?', $lastAction)
                 . $connection->quoteInto(' THEN ?', Actions::NO_ACTION)

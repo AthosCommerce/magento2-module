@@ -125,10 +125,11 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
     /**
      * Table row for a new indexing entity; every row has the same columns, as a multi-row insert needs.
      *
-     * The parent id is written as given (0 for a product without parent), like a repository save did.
-     * IndexingEntity::getTargetParentId() turns 0 into null, and NULL never matches in the unique key
-     * (target_entity_type, target_id, target_parent_id, site_id), so a NULL here would let the same
-     * product be inserted again next to its existing row with 0.
+     * A product without parent is stored with parent id 0, the value the entity generators and existing
+     * rows use. IndexingEntity::getTargetParentId() turns 0 into null, and NULL never matches in the
+     * unique key (target_entity_type, target_id, target_parent_id, site_id), so a NULL here would let
+     * insertOnDuplicate() add the same product again next to its existing row; null is therefore
+     * written as 0.
      *
      * @param IndexingEntityInterface $indexingEntity
      * @param int|null $targetParentId
@@ -140,7 +141,7 @@ class AddIndexingEntitiesAction implements AddIndexingEntitiesActionInterface
             IndexingEntity::TARGET_ENTITY_TYPE => $indexingEntity->getTargetEntityType(),
             IndexingEntity::TARGET_ENTITY_SUBTYPE => $indexingEntity->getTargetEntitySubtype(),
             IndexingEntity::TARGET_ID => (int)$indexingEntity->getTargetId(),
-            IndexingEntity::TARGET_PARENT_ID => $targetParentId,
+            IndexingEntity::TARGET_PARENT_ID => $targetParentId ?? 0,
             IndexingEntity::SITE_ID => $indexingEntity->getSiteId(),
             IndexingEntity::IS_INDEXABLE => $indexingEntity->getIsIndexable() ? 1 : 0,
             IndexingEntity::NEXT_ACTION => (string)$indexingEntity->getNextAction(),

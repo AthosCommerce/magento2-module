@@ -232,6 +232,34 @@ class LogFileReaderTest extends TestCase
     }
 
     /**
+     * A newest line longer than one tail read chunk (16 KB) and than maxOutputBytes is returned from
+     * its start, with its timestamp and level, not as bytes from its middle or end.
+     */
+    public function testTailOfOversizedLastLineStartsAtLineBeginning(): void
+    {
+        $longLine = '[2026-01-01T00:00:00+00:00] athoscommerce.ERROR: ' . str_repeat('m', 40000) . 'END';
+        file_put_contents($this->logFilePath, "[2026-01-01T00:00:00+00:00] athoscommerce.INFO: older\n" . $longLine . "\n");
+        $reader = $this->createReader(100, 100);
+
+        $result = $reader->read($this->logFilePath, false, 100);
+
+        $this->assertSame(substr($longLine, 0, 100), $result);
+    }
+
+    /**
+     * When the tail read stops on the byte limit inside an older line, that partial line is left
+     * out instead of returned without its start.
+     */
+    public function testTailLeavesOutPartialOlderLine(): void
+    {
+        $olderLine = 'ERROR older ' . str_repeat('o', 40000);
+        file_put_contents($this->logFilePath, $olderLine . "\nERROR newest\n");
+        $reader = $this->createReader(100, 1000);
+
+        $this->assertSame('ERROR newest', $reader->read($this->logFilePath, false, 100));
+    }
+
+    /**
      * A cut never splits a multi-byte character: the output stays valid UTF-8 within the limit.
      */
     public function testCutLineStaysValidUtf8(): void

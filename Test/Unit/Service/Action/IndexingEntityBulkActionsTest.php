@@ -179,9 +179,11 @@ class IndexingEntityBulkActionsTest extends TestCase
     }
 
     /**
-     * A sent Delete also makes the rows not indexable.
+     * A sent Delete makes only the rows still queued for Delete not indexable; a row re-queued for
+     * Upsert meanwhile stays indexable. MySQL applies SET assignments left to right, so is_indexable
+     * must be assigned before next_action is cleared.
      */
-    public function testMarkSentDeleteMakesRowsNotIndexable(): void
+    public function testMarkSentDeleteMakesOnlyRowsStillQueuedForDeleteNotIndexable(): void
     {
         $this->resource->method('getConnection')->willReturn($this->connection());
         $action = new UpdateIndexingEntitiesActionsAction($this->resource, $this->createMock(AthosCommerceLogger::class));
@@ -190,7 +192,17 @@ class IndexingEntityBulkActionsTest extends TestCase
 
         $this->assertCount(1, $this->updates);
         [, $data, , $idField] = $this->updates[0];
-        $this->assertSame(0, $data[IndexingEntity::IS_INDEXABLE]);
+        $this->assertInstanceOf(\Zend_Db_Expr::class, $data[IndexingEntity::IS_INDEXABLE]);
+        $this->assertSame(
+            "CASE WHEN `next_action` = 'Delete' THEN 0 ELSE `is_indexable` END",
+            (string)$data[IndexingEntity::IS_INDEXABLE]
+        );
+        $columns = array_keys($data);
+        $this->assertLessThan(
+            array_search(IndexingEntity::NEXT_ACTION, $columns, true),
+            array_search(IndexingEntity::IS_INDEXABLE, $columns, true),
+            'is_indexable must be assigned before next_action'
+        );
         $this->assertSame(IndexingEntity::TARGET_ID, $idField);
         $this->assertSame(
             "CASE WHEN `next_action` = 'Delete' THEN '' ELSE `next_action` END",

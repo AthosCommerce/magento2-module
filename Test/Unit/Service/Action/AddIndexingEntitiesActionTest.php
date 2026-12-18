@@ -39,10 +39,10 @@ class AddIndexingEntitiesActionTest extends TestCase
     private $inserts = [];
 
     /**
-     * A product without parent keeps target_parent_id 0, as a repository save stored it: NULL would
-     * not match the existing row in the unique key and the product could be added twice.
+     * A product without parent is stored with target_parent_id 0, whether it comes as 0 or null:
+     * NULL would not match the existing row in the unique key and the product could be added twice.
      */
-    public function testParentIdIsWrittenAsGiven(): void
+    public function testMissingParentIdIsWrittenAsZero(): void
     {
         $this->action()->execute('product', [
             new MagentoEntity(10, 'site', true, 0),
@@ -52,7 +52,7 @@ class AddIndexingEntitiesActionTest extends TestCase
 
         $this->assertCount(1, $this->inserts);
         $this->assertSame(
-            [0, 20, null],
+            [0, 20, 0],
             array_column($this->inserts[0], IndexingEntity::TARGET_PARENT_ID)
         );
         $this->assertSame([10, 11, 12], array_column($this->inserts[0], IndexingEntity::TARGET_ID));
