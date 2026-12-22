@@ -267,7 +267,7 @@ class VariantAdditionalDataProvider implements DataProviderInterface
 
         foreach ($childProducts as $childProduct) {
             if ($childProduct instanceof Product) {
-                $result[] = $this->buildChildRow($childProduct, $parentProduct, $linkField, $additionalFields);
+                $result[] = $this->buildChildRow($childProduct, $parentProduct, $additionalFields);
             }
         }
 
@@ -279,21 +279,19 @@ class VariantAdditionalDataProvider implements DataProviderInterface
     /**
      * @param Product $childProduct
      * @param Product $parentProduct
-     * @param string $linkField
      * @param array $additionalFields
      * @return array
      */
     private function buildChildRow(
         Product $childProduct,
         Product $parentProduct,
-        string $linkField,
         array $additionalFields
     ): array {
         $options = $this->getOptions($childProduct, $parentProduct);
         $stockData = $this->childStockData[(int)$childProduct->getId()] ?? null;
 
         $row = [
-            'variant_id' => $this->getVariantId($childProduct, $linkField),
+            'variant_id' => $this->getVariantId($childProduct),
             'options'    => $options === [] ? '{}' : $options,
             'available'  => $this->isVariantAvailable($childProduct, $stockData),
         ];
@@ -460,14 +458,15 @@ class VariantAdditionalDataProvider implements DataProviderInterface
     }
 
     /**
+     * The child's entity_id, the id its own feed row, orders and tracking use. Not the link field: on Adobe
+     * Commerce that is row_id, a staging version id that changes when a scheduled update is created.
+     *
      * @param Product $childProduct
-     * @param string $linkField
      * @return string
      */
-    private function getVariantId(Product $childProduct, string $linkField): string
+    private function getVariantId(Product $childProduct): string
     {
-        $value = $childProduct->getData($linkField);
-        return (string)($value ?: $childProduct->getId());
+        return (string)$childProduct->getId();
     }
 
     /**

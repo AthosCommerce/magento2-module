@@ -164,7 +164,7 @@ class VariantAdditionalDataProviderTest extends TestCase
 
         $this->assertCount(2, $rows);
 
-        $this->assertSame('2021', $rows[0]['variant_id']);
+        $this->assertSame('21', $rows[0]['variant_id']);
         $this->assertSame(
             [
                 'color' => 'Olive',
@@ -175,7 +175,7 @@ class VariantAdditionalDataProviderTest extends TestCase
         $this->assertTrue($rows[0]['available']);
         $this->assertSame('107.00', $rows[0]['price']);
 
-        $this->assertSame('2022', $rows[1]['variant_id']);
+        $this->assertSame('22', $rows[1]['variant_id']);
         $this->assertSame(
             [
                 'color' => 'Navy',
@@ -212,7 +212,7 @@ class VariantAdditionalDataProviderTest extends TestCase
         $rows = $result[0][VariantAdditionalDataProvider::FIELD_KEY];
 
         $this->assertCount(1, $rows);
-        $this->assertSame('3031', $rows[0]['variant_id']);
+        $this->assertSame('31', $rows[0]['variant_id']);
         $this->assertSame('{}', $rows[0]['options']);
         $this->assertTrue($rows[0]['available']);
     }
@@ -243,7 +243,7 @@ class VariantAdditionalDataProviderTest extends TestCase
         $rows = $result[0][VariantAdditionalDataProvider::FIELD_KEY];
 
         $this->assertCount(1, $rows);
-        $this->assertSame('4041', $rows[0]['variant_id']);
+        $this->assertSame('41', $rows[0]['variant_id']);
     }
 
     public function testGetDataFallsBackToDefaultVariantLimitWhenSpecificationLimitIsInvalid(): void
@@ -325,10 +325,14 @@ class VariantAdditionalDataProviderTest extends TestCase
         $this->assertCount(8, $row);
     }
 
-    public function testGetDataFallsBackToEntityIdWhenLinkFieldValueIsMissing(): void
+    /**
+     * On Adobe Commerce the link field is row_id, a staging version id that changes with scheduled updates.
+     * variant_id must be the child's entity_id, the id its own feed row, orders and tracking use.
+     */
+    public function testVariantIdIsChildEntityIdWhenRowIdDiffers(): void
     {
-        $parentProductMock = $this->createProductMock(600, 6600, Constant::CONFIGURABLE_TYPE, 'parent-fallback');
-        $childProductMock = $this->createChildProductMock(71, null, 'child-fallback', true, []);
+        $parentProductMock = $this->createProductMock(600, 6600, Constant::CONFIGURABLE_TYPE, 'parent-staged');
+        $childProductMock = $this->createChildProductMock(71, 7072, 'child-staged', true, []);
 
         $this->parentVariantResolverMock->expects($this->once())
             ->method('getChildProducts')

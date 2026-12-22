@@ -26,6 +26,7 @@ use AthosCommerce\Feed\Model\Feed\Collection\ProcessorPool;
 use AthosCommerce\Feed\Model\Feed\CollectionConfigInterface;
 use AthosCommerce\Feed\Model\Feed\CollectionProviderInterface;
 use Magento\Catalog\Model\ResourceModel\Product\Collection;
+use Magento\Framework\DB\Select;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -71,10 +72,16 @@ class CollectionProcessorTest extends TestCase
         );
     }
 
-    public function testGetCollectionSetsPageSizeAndReturnsCollection(): void
+    public function testGetCollectionSetsStableOrderAndPageSize(): void
     {
         $feedSpecificationMock = $this->getMockForAbstractClass(FeedSpecificationInterface::class);
         $collectionMock = $this->createMock(Collection::class);
+        $selectMock = $this->createMock(Select::class);
+        $collectionMock->method('getSelect')->willReturn($selectMock);
+        $selectMock->expects($this->once())
+            ->method('order')
+            ->with('e.entity_id ASC')
+            ->willReturnSelf();
 
         $this->collectionProviderMock->expects($this->once())
             ->method('getCollection')

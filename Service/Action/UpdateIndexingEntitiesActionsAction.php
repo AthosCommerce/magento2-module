@@ -20,47 +20,42 @@ namespace AthosCommerce\Feed\Service\Action;
 
 use AthosCommerce\Feed\Service\Action\UpdateIndexingEntitiesActionsActionInterface;
 use AthosCommerce\Feed\Model\IndexingEntity;
-use AthosCommerce\Feed\Api\Data\IndexingEntityInterface;
-use AthosCommerce\Feed\Api\IndexingEntityRepositoryInterface;
+use AthosCommerce\Feed\Model\ResourceModel\IndexingEntity as IndexingEntityResource;
 use AthosCommerce\Feed\Model\Source\Actions;
-use Magento\Framework\Api\SearchCriteria;
-use Magento\Framework\Api\SearchCriteriaBuilder;
-use Magento\Framework\Api\SearchCriteriaBuilderFactory;
-use Magento\Framework\Exception\LocalizedException;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 
+/**
+ * Records that the given rows were sent (Upsert or Delete) by the sync worker.
+ *
+ * Runs as one UPDATE statement per chunk instead of loading and saving every row: the worker
+ * marks up to a full run (hundreds of rows) every few minutes per store.
+ */
 class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActionsActionInterface
 {
     /**
-     * @var SearchCriteriaBuilderFactory
+     * @var IndexingEntityResource
      */
-    private $searchCriteriaBuilderFactory;
-    /**
-     * @var IndexingEntityRepositoryInterface
-     */
-    private $indexingEntityRepository;
+    private $indexingEntityResource;
     /**
      * @var AthosCommerceLogger
      */
     private $logger;
 
     /**
-     * @param SearchCriteriaBuilderFactory $searchCriteriaBuilderFactory
-     * @param IndexingEntityRepositoryInterface $indexingEntityRepository
+     * @param IndexingEntityResource $indexingEntityResource
      * @param AthosCommerceLogger $logger
      */
     public function __construct(
-        SearchCriteriaBuilderFactory $searchCriteriaBuilderFactory,
-        IndexingEntityRepositoryInterface $indexingEntityRepository,
+        IndexingEntityResource $indexingEntityResource,
         AthosCommerceLogger $logger
     ) {
-        $this->searchCriteriaBuilderFactory = $searchCriteriaBuilderFactory;
-        $this->indexingEntityRepository = $indexingEntityRepository;
+        $this->indexingEntityResource = $indexingEntityResource;
         $this->logger = $logger;
     }
 
     /**
      * @param array $entityIds
+     * @param string $siteId
      * @param string $lastAction
      * @param string $fieldIdentifier
      *
@@ -72,80 +67,39 @@ class UpdateIndexingEntitiesActionsAction implements UpdateIndexingEntitiesActio
         string $lastAction,
         string $fieldIdentifier = IndexingEntity::ENTITY_ID
     ): void {
-        $result = $this->indexingEntityRepository->getList(
-            $this->getSearchCriteria($entityIds, $siteId, $lastAction, $fieldIdentifier),
-        );
-        foreach ($result->getItems() as $indexingEntity) {
-            $this->updateIndexingEntity($indexingEntity, $lastAction);
-        }
-    }
-
-    /**
-     * @param array $entityIds
-     * @param string $actionTaken
-     * @param string $fieldIdentifier
-     *
-     * @return SearchCriteria
-     */
-    private function getSearchCriteria(
-        array $entityIds,
-        string $siteId,
-        string $actionTaken,
-        string $fieldIdentifier = IndexingEntity::ENTITY_ID
-    ): SearchCriteria {
-        /** @var SearchCriteriaBuilder $searchCriteriaBuilder */
-        $searchCriteriaBuilder = $this->searchCriteriaBuilderFactory->create();
-        $searchCriteriaBuilder->addFilter(
-            $fieldIdentifier,
-            $entityIds,
-            'in',
-        );
-        $searchCriteriaBuilder->addFilter(
-            IndexingEntity::SITE_ID,
-            $siteId,
-            'eq'
-        );
-        $searchCriteriaBuilder->addFilter(
-            IndexingEntity::IS_INDEXABLE,
-            true,
-        );
-        if ($actionTaken === Actions::DELETE) {
-            // When a product type changes in the admin (e.g. simple becomes configurable via Create Configurations)
-            // we will have 2 entities with same id in athoscommerce_indexing_entity db table,
-            // one to be added (configurable) and one to be deleted (simple)
-            // if the action taken was Delete then we exclude products that have never been indexed
-            // i.e. are waiting to be added
-            /*$searchCriteriaBuilder->addFilter(
-                IndexingEntity::LAST_ACTION,
-                Actions::NO_ACTION,
-                'neq',
-            );*/
-        }
-
-        return $searchCriteriaBuilder->create();
-    }
-
-    /**
-     * @param IndexingEntityInterface $indexingEntity
-     * @param string $actionTaken
-     *
-     * @return void
-     */
-    private function updateIndexingEntity(
-        IndexingEntityInterface $indexingEntity,
-        string $actionTaken
-    ): void {
-        $indexingEntity->setLastAction($actionTaken);
-        $indexingEntity->setLastActionTimestamp(date('Y-m-d H:i:s'));
-        if ($indexingEntity->getNextAction() === $actionTaken) {
-            $indexingEntity->setNextAction(Actions::NO_ACTION);
-        }
-        if ($actionTaken === Actions::DELETE) {
-            $indexingEntity->setIsIndexable(false);
-        }
+        $data = [
+            IndexingEntity::LAST_ACTION => $lastAction,
+            IndexingEntity::LAST_ACTION_TIMESTAMP => date('Y-m-d H:i:s'),
+        ];
+        $where = [
+            IndexingEntity::SITE_ID . ' = ?' => $siteId,
+            IndexingEntity::IS_INDEXABLE . ' = ?' => 1,
+        ];
         try {
-            $this->indexingEntityRepository->save($indexingEntity);
-        } catch (LocalizedException $exception) {
+            // One statement, so the row cannot change between deciding and writing: the queued
+            // action is cleared only when it is the one just sent; a row queued for another action
+            // keeps it. Two separate UPDATEs (one per case) left a gap in which a row could be
+            // re-queued and then cleared by the second statement, so it was never sent again.
+            $connection = $this->indexingEntityResource->getConnection();
+            $nextActionColumn = $connection->quoteIdentifier(IndexingEntity::NEXT_ACTION);
+            if ($lastAction === Actions::DELETE) {
+                // Only a row still queued for Delete becomes not indexable; a row re-queued for
+                // Upsert while the delete was being sent stays indexable, or its upsert is never sent.
+                // MySQL applies SET assignments left to right and later ones see earlier results, so
+                // this one MUST come before the next_action assignment below, which clears the value
+                // it checks.
+                $data[IndexingEntity::IS_INDEXABLE] = new \Zend_Db_Expr(
+                    $connection->quoteInto('CASE WHEN ' . $nextActionColumn . ' = ?', Actions::DELETE)
+                    . ' THEN 0 ELSE ' . $connection->quoteIdentifier(IndexingEntity::IS_INDEXABLE) . ' END'
+                );
+            }
+            $data[IndexingEntity::NEXT_ACTION] = new \Zend_Db_Expr(
+                $connection->quoteInto('CASE WHEN ' . $nextActionColumn . ' = ?', $lastAction)
+                . $connection->quoteInto(' THEN ?', Actions::NO_ACTION)
+                . ' ELSE ' . $nextActionColumn . ' END'
+            );
+            $this->indexingEntityResource->updateRows($entityIds, $data, $where, $fieldIdentifier);
+        } catch (\Exception $exception) {
             $this->logger->error(
                 'Method: {method}, Error: {message}',
                 [

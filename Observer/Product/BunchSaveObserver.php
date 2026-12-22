@@ -222,6 +222,10 @@ class BunchSaveObserver implements ObserverInterface
                     $this->baseProductObserver->execute($productIdsToUpsert, Actions::UPSERT, true, $siteIds);
                     $this->logger->info(
                         '[BunchSaveObserver] Executed UPSERT for products',
+                        ['count' => count($productIdsToUpsert), 'site_id' => $siteKey]
+                    );
+                    $this->logger->debug(
+                        '[BunchSaveObserver] UPSERT product ids',
                         ['productIds' => $productIdsToUpsert, 'site_id' => $siteKey]
                     );
                 }
@@ -235,6 +239,10 @@ class BunchSaveObserver implements ObserverInterface
                     $this->baseProductObserver->execute($productIdsToDelete, Actions::DELETE, false, $siteIds);
                     $this->logger->info(
                         '[BunchSaveObserver] Executed DELETE for products',
+                        ['count' => count($productIdsToDelete), 'site_id' => $siteKey]
+                    );
+                    $this->logger->debug(
+                        '[BunchSaveObserver] DELETE product ids',
                         ['productIds' => $productIdsToDelete, 'site_id' => $siteKey]
                     );
                 }
