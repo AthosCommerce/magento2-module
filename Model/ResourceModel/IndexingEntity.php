@@ -39,6 +39,11 @@ class IndexingEntity extends AbstractDb
     public const ID_FIELD_NAME = 'entity_id';
 
     /**
+     * Rows written per statement by the bulk methods.
+     */
+    public const BULK_CHUNK_SIZE = 500;
+
+    /**
      * @return void
      */
     protected function _construct(): void
@@ -93,6 +98,71 @@ class IndexingEntity extends AbstractDb
             $this->castPropertiesToCorrectType($object);
         }
         return $this;
+    }
+
+    /**
+     * Set the same column values on many rows, in chunks of BULK_CHUNK_SIZE ids.
+     *
+     * Replaces a load/save per row in the indexing actions: one UPDATE per chunk instead of an
+     * UPDATE plus a SELECT per row. updated_at is set like a model save does.
+     *
+     * @param int[] $entityIds indexing entity ids (entity_id)
+     * @param array<string, mixed> $data column => value
+     * @param array<string, mixed> $where extra conditions, e.g. ['next_action = ?' => 'Upsert']
+     * @param string $idField column the ids are matched against
+     * @return int affected rows
+     */
+    public function updateRows(
+        array $entityIds,
+        array $data,
+        array $where = [],
+        string $idField = IndexingEntityModel::ENTITY_ID
+    ): int {
+        $entityIds = array_values(array_unique(array_filter(array_map('intval', $entityIds))));
+        if (!$entityIds || !$data) {
+            return 0;
+        }
+        $connection = $this->getConnection();
+        $data[IndexingEntityModel::UPDATED_AT] = (new \DateTime())->format('Y-m-d H:i:s');
+        $idCondition = $connection->quoteIdentifier($idField) . ' IN (?)';
+        $affected = 0;
+        foreach (array_chunk($entityIds, self::BULK_CHUNK_SIZE) as $chunk) {
+            $affected += $connection->update(
+                $this->getMainTable(),
+                $data,
+                [$idCondition => $chunk] + $where
+            );
+        }
+
+        return $affected;
+    }
+
+    /**
+     * Insert new indexing rows in chunks; a row that already exists (same unique key) is left as is.
+     *
+     * @param array<int, array<string, mixed>> $rows
+     * @return void
+     */
+    public function insertRows(array $rows): void
+    {
+        if (!$rows) {
+            return;
+        }
+        $now = (new \DateTime())->format('Y-m-d H:i:s');
+        foreach ($rows as &$row) {
+            $row[IndexingEntityModel::CREATED_AT] = $row[IndexingEntityModel::CREATED_AT] ?? $now;
+            $row[IndexingEntityModel::UPDATED_AT] = $now;
+        }
+        unset($row);
+        foreach (array_chunk($rows, self::BULK_CHUNK_SIZE) as $chunk) {
+            // Updating a unique-key column to its own value keeps an existing row unchanged, unlike
+            // INSERT IGNORE this does not hide other errors.
+            $this->getConnection()->insertOnDuplicate(
+                $this->getMainTable(),
+                $chunk,
+                [IndexingEntityModel::TARGET_ENTITY_TYPE]
+            );
+        }
     }
 
     /**

@@ -30,6 +30,11 @@ use AthosCommerce\Feed\Helper\Constants;
 class ApiClient
 {
     /**
+     * Longest part of an error response body written to the error log.
+     */
+    private const MAX_LOGGED_RESPONSE_LENGTH = 1000;
+
+    /**
      * @var string[]
      */
     private $maskFields = ['X-Shop-Domain', 'X-Hmac-Sha256'];
@@ -130,7 +135,6 @@ class ApiClient
                     'storeCode' => $storeCode,
                     'siteId' => $siteId,
                     'headers' => $maskedHeaders,
-                    'payload' => $payload,
                     'length' => $sizeInBytes . ' bytes'
                 ]
             );
@@ -139,12 +143,15 @@ class ApiClient
         $options = [];
         $this->client->setHeaders($headers);
 
-        $this->logger->info(
+        // One request per entity: request and response details are debug-only, so a busy store
+        // does not fill the always-on INFO log. Per-run counts are logged by the sync processors.
+        $this->logger->debug(
             sprintf("Initiating API request for %s", $topic),
             [
                 'endpointUrl' => $endpointUrl,
                 'siteId' => $siteId,
                 'storeCode' => $storeCode,
+                'store_id' => $storeId,
                 'shopDomain' => $shopDomain,
                 'headers' => $maskedHeaders,
                 'length' => $sizeInBytes . ' bytes',
@@ -158,14 +165,14 @@ class ApiClient
         $endTime = microtime(true);
         $durationInSeconds = $endTime - $startTime;
         $httpStatusCode = $this->client->getStatus();
-        $this->logger->info(
+        $this->logger->debug(
             sprintf("API Response status:%s | topic: %s", $httpStatusCode, $topic),
             [
                 'endpointUrl' => $endpointUrl,
                 'durationInSeconds' => $durationInSeconds,
                 'siteId' => $siteId,
                 'storeCode' => $storeCode,
-                'storeCode' => $storeCode,
+                'store_id' => $storeId,
                 'shopDomain' => $shopDomain,
                 'responseBody' => $responseBody,
             ]
@@ -175,7 +182,26 @@ class ApiClient
             return true;
         }
 
-        $this->logger->error("HTTP $httpStatusCode | Response: $responseBody");
+        $this->logger->error(
+            sprintf(
+                'HTTP %s | topic: %s | Response: %s',
+                $httpStatusCode,
+                $topic,
+                // One log line: collapse the line breaks of an HTML/JSON error body, then shorten it.
+                mb_strimwidth(
+                    (string)preg_replace('/\s+/', ' ', (string)$responseBody),
+                    0,
+                    self::MAX_LOGGED_RESPONSE_LENGTH,
+                    '...'
+                )
+            ),
+            [
+                'endpointUrl' => $endpointUrl,
+                'siteId' => $siteId,
+                'storeCode' => $storeCode,
+                'durationInSeconds' => $durationInSeconds,
+            ]
+        );
 
         return false;
     }
