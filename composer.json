@@ -9,7 +9,8 @@
         "magento/module-customer": "^103.0"
     },
     "support": {
-        "email": "support@athoscommerce.com"
+        "email": "support@athoscommerce.com",
+        "security": "https://github.com/AthosCommerce/magento2-module/security/policy"
     },
     "minimum-stability": "stable",
     "autoload": {
