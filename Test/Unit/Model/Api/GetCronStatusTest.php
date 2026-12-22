@@ -114,7 +114,7 @@ class GetCronStatusTest extends TestCase
                     return $collection;
                 }
             );
-        $collection->expects($this->once())->method('getSelect')->willReturn($this->createSelectMock());
+        $collection->expects($this->atLeastOnce())->method('getSelect')->willReturn($this->createSelectMock());
         $collection->expects($this->once())->method('getSize')->willReturn(15);
         $collection->expects($this->exactly(2))
             ->method('setOrder')
@@ -132,7 +132,7 @@ class GetCronStatusTest extends TestCase
             ->method('create')
             ->willReturnOnConsecutiveCalls($cronItemOne, $cronItemTwo);
         $this->responseFactoryMock->expects($this->once())->method('create')->willReturn($response);
-        $this->loggerMock->expects($this->once())->method('debug');
+        $this->loggerMock->expects($this->exactly(2))->method('debug');
 
         $response->expects($this->once())->method('setTotalRecords')->with(15)->willReturnSelf();
         $response->expects($this->once())
@@ -191,7 +191,7 @@ class GetCronStatusTest extends TestCase
                     return $collection;
                 }
             );
-        $collection->expects($this->once())->method('getSelect')->willReturn($this->createSelectMock());
+        $collection->expects($this->atLeastOnce())->method('getSelect')->willReturn($this->createSelectMock());
         $collection->expects($this->once())->method('getSize')->willReturn(6);
         $collection->method('setOrder')->willReturnSelf();
         $collection->expects($this->once())->method('setPageSize')->with(5)->willReturnSelf();
@@ -200,7 +200,7 @@ class GetCronStatusTest extends TestCase
 
         $this->itemFactoryMock->expects($this->once())->method('create')->willReturn($cronItem);
         $this->responseFactoryMock->expects($this->once())->method('create')->willReturn($response);
-        $this->loggerMock->expects($this->once())->method('debug');
+        $this->loggerMock->expects($this->exactly(2))->method('debug');
 
         $response->expects($this->once())->method('setTotalRecords')->with(6)->willReturnSelf();
         $response->expects($this->once())->method('setCronJobs')->with([$cronItem])->willReturnSelf();

@@ -76,6 +76,8 @@ class JsonConfigProviderTest extends TestCase
 
         $feedSpecificationMock = $this->createMock(FeedSpecificationInterface::class);
 
+        $feedSpecificationMock->method('getIncludeJSONConfig')
+            ->willReturn(true);
         $feedSpecificationMock->expects($this->once())
             ->method('getIgnoreFields')
             ->willReturn([]);
@@ -137,5 +139,22 @@ class JsonConfigProviderTest extends TestCase
         $this->assertSame(['10' => ['size' => 'M']], $decoded['index']);
         $this->assertSame(['10' => true], $decoded['salable']);
         $this->assertSame(100, $decoded['productId']);
+    }
+
+    public function testGetDataReturnsProductsUnchangedWhenJsonConfigIsNotIncluded(): void
+    {
+        $simpleProductMock = $this->getMockBuilder(Product::class)
+            ->disableOriginalConstructor()
+            ->getMock();
+        $products = [['product_model' => $simpleProductMock]];
+
+        $feedSpecificationMock = $this->createMock(FeedSpecificationInterface::class);
+        $feedSpecificationMock->method('getIncludeJSONConfig')->willReturn(false);
+        $feedSpecificationMock->expects($this->never())->method('getIgnoreFields');
+
+        $this->configurableResourceMock->expects($this->never())->method('getParentIdsByChild');
+        $this->swatchRendererMock->expects($this->never())->method('getJsonConfig');
+
+        $this->assertSame($products, $this->jsonConfigProvider->getData($products, $feedSpecificationMock));
     }
 }
