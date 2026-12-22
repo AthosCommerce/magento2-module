@@ -113,21 +113,21 @@ class AddIndexingEntitiesActionTest extends TestCase
      */
     private function indexingEntity(): IndexingEntityInterface
     {
-        $data = new \ArrayObject();
+        $data = [];
         $entity = $this->createMock(IndexingEntityInterface::class);
         foreach (['TargetEntityType', 'TargetEntitySubtype', 'TargetId', 'SiteId', 'IsIndexable',
                      'NextAction', 'LastAction'] as $field) {
-            $entity->method('set' . $field)->willReturnCallback(function ($value) use ($data, $field): void {
+            $entity->method('set' . $field)->willReturnCallback(function ($value) use (&$data, $field): void {
                 $data[$field] = $value;
             });
-            $entity->method('get' . $field)->willReturnCallback(function () use ($data, $field) {
+            $entity->method('get' . $field)->willReturnCallback(function () use (&$data, $field) {
                 return $data[$field] ?? null;
             });
         }
-        $entity->method('setTargetParentId')->willReturnCallback(function ($value) use ($data): void {
+        $entity->method('setTargetParentId')->willReturnCallback(function ($value) use (&$data): void {
             $data['TargetParentId'] = $value;
         });
-        $entity->method('getTargetParentId')->willReturnCallback(function () use ($data): ?int {
+        $entity->method('getTargetParentId')->willReturnCallback(function () use (&$data): ?int {
             return !empty($data['TargetParentId']) ? (int)$data['TargetParentId'] : null;
         });
 
