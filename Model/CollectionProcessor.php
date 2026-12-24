@@ -23,6 +23,7 @@ use AthosCommerce\Feed\Model\Feed\CollectionProviderInterface;
 use AthosCommerce\Feed\Model\Feed\CollectionConfigInterface;
 use AthosCommerce\Feed\Model\Feed\Collection\ProcessorPool;
 use Magento\Catalog\Model\ResourceModel\Product\Collection;
+use Magento\Framework\DB\Select;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 
 class CollectionProcessor
@@ -63,6 +64,19 @@ class CollectionProcessor
     }
 
     /**
+     * Build the feed product collection.
+     *
+     * The feed is read page by page with LIMIT/OFFSET (GenerateFeed, and the
+     * parallel feed module, which splits page numbers across worker processes).
+     * That is only correct when every page query returns rows in the same total
+     * order. Without an ORDER BY on a unique column MySQL may return rows in a
+     * different order for each page query, especially with the price and stock
+     * joins, and on large sets of rows that tie on any other sort key (e.g. a
+     * bulk import with one created_at). Products then repeat across page
+     * boundaries and others are never exported, while the row count still looks
+     * right. Ordering by the unique e.entity_id makes the paging deterministic;
+     * if anything else has added an ORDER BY, entity_id breaks the ties.
+     *
      * @param FeedSpecificationInterface $feedSpecification
      *
      * @return Collection
@@ -70,6 +84,7 @@ class CollectionProcessor
     public function getCollection(FeedSpecificationInterface $feedSpecification): Collection
     {
         $collection = $this->collectionProvider->getCollection($feedSpecification);
+        $collection->getSelect()->order('e.entity_id ' . Select::SQL_ASC);
         $collection->setPageSize($this->collectionConfig->getPageSize());
 
         return $collection;

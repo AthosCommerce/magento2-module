@@ -107,7 +107,8 @@ class RelationsProvider
             'parent_entity_id' => ParentConstant::PARENT_CATALOG_PRODUCT_ENTITY_ALIAS . '.'
                 . Entity::DEFAULT_ENTITY_ID_FIELD,
         ]);
-        $this->logger->info(
+        // Debug only, like [GroupedRelations]: the query lists every child id of the batch.
+        $this->logger->debug(
             '[ConfigRelations] QueryInfo',
             [
                 'query' => $select->assemble(),

@@ -22,6 +22,14 @@ use AthosCommerce\Feed\Logger\AthosCommerceLogger;
 use Magento\Framework\Exception\FileSystemException;
 use Magento\Framework\Filesystem\Driver\File;
 
+/**
+ * Reads the module log files for the log API.
+ *
+ * The response is bounded: at most $maxLines lines and $maxOutputBytes bytes are returned, whatever
+ * line range or lastLines the caller asks for, so one request cannot exhaust PHP memory on a large
+ * log file. When a limit is reached, the newest lines are kept for a tail read and the first lines
+ * for a line range.
+ */
 class LogFileReader
 {
     /**
@@ -35,6 +43,16 @@ class LogFileReader
     private const TAIL_READ_CHUNK_BYTES = 16384;
 
     /**
+     * Default maximum number of lines returned by one read.
+     */
+    public const DEFAULT_MAX_LINES = 10000;
+
+    /**
+     * Default maximum size of the returned log content (before compression).
+     */
+    public const DEFAULT_MAX_OUTPUT_BYTES = 5242880;
+
+    /**
      * @var File
      */
     private $fileDriver;
@@ -45,15 +63,31 @@ class LogFileReader
     private $logger;
 
     /**
+     * @var int
+     */
+    private $maxLines;
+
+    /**
+     * @var int
+     */
+    private $maxOutputBytes;
+
+    /**
      * @param File $fileDriver
      * @param AthosCommerceLogger $logger
+     * @param int $maxLines
+     * @param int $maxOutputBytes
      */
     public function __construct(
         File $fileDriver,
-        AthosCommerceLogger $logger
+        AthosCommerceLogger $logger,
+        int $maxLines = self::DEFAULT_MAX_LINES,
+        int $maxOutputBytes = self::DEFAULT_MAX_OUTPUT_BYTES
     ) {
         $this->fileDriver = $fileDriver;
         $this->logger = $logger;
+        $this->maxLines = max(1, $maxLines);
+        $this->maxOutputBytes = max(1, $maxOutputBytes);
     }
 
     /**
@@ -116,9 +150,15 @@ class LogFileReader
         string $startDate,
         string $endDate
     ): string {
-        $lastLines = max(1, $lastLines);
+        $lastLines = min(max(1, $lastLines), $this->maxLines);
         $hasDateFilter = $startDate !== '' || $endDate !== '';
         $hasLineRange = $startLine > 0 || $endLine > 0;
+        if ($hasLineRange) {
+            // An open or very wide range is limited to maxLines lines from its start.
+            $startLine = max(1, $startLine);
+            $lastRangeLine = $startLine + $this->maxLines - 1;
+            $endLine = $endLine > 0 ? min($endLine, $lastRangeLine) : $lastRangeLine;
+        }
 
         if (!$hasDateFilter && !$hasLineRange && $keyword === '') {
             return $this->readLastLinesFromEnd($logFile, $lastLines);
@@ -136,14 +176,19 @@ class LogFileReader
         }
 
         $timestampPattern = '/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\]]*)\]/';
-        $matchedLines = [];
+        // Queue of matched lines: dropping the oldest line is O(1), unlike array_shift().
+        $matchedLines = new \SplQueue();
+        $matchedBytes = 0;
         $matchedLineNumber = 0;
 
         $handle = $this->fileDriver->fileOpen($logFile, 'rb');
 
         try {
             while (!$this->fileDriver->endOfFile($handle)) {
-                $line = $this->fileDriver->fileReadLine($handle, self::MAX_LINE_READ_BYTES, "\n");
+                $line = $this->readLine($handle);
+                if ($line === null) {
+                    break;
+                }
                 $line = rtrim($line, "\r\n");
 
                 if (
@@ -158,20 +203,29 @@ class LogFileReader
                 }
 
                 $matchedLineNumber++;
+                $line = $this->fitLine($line);
                 if ($hasLineRange) {
-                    if ($startLine > 0 && $matchedLineNumber < $startLine) {
+                    if ($matchedLineNumber < $startLine) {
                         continue;
                     }
-                    if ($endLine > 0 && $matchedLineNumber > $endLine) {
+                    // $matchedBytes counts each kept line plus its "\n" separator, so adding this
+                    // line makes the response $matchedBytes + strlen($line) bytes long.
+                    if ($matchedLineNumber > $endLine
+                        || $matchedBytes + strlen($line) > $this->maxOutputBytes
+                    ) {
                         break;
                     }
-                    $matchedLines[] = $line;
+                    $matchedLines->enqueue($line);
+                    $matchedBytes += strlen($line) + 1;
                     continue;
                 }
 
-                $matchedLines[] = $line;
-                if (count($matchedLines) > $lastLines) {
-                    array_shift($matchedLines);
+                $matchedLines->enqueue($line);
+                $matchedBytes += strlen($line) + 1;
+                while ($matchedLines->count() > $lastLines
+                    || ($matchedBytes > $this->maxOutputBytes && $matchedLines->count() > 1)
+                ) {
+                    $matchedBytes -= strlen($matchedLines->dequeue()) + 1;
                 }
             }
         } finally {
@@ -182,7 +236,7 @@ class LogFileReader
             }
         }
 
-        return implode("\n", $matchedLines);
+        return implode("\n", iterator_to_array($matchedLines, false));
     }
 
     /**
@@ -192,7 +246,7 @@ class LogFileReader
      */
     private function readLastLinesFromEnd(string $logFile, int $lastLines): string
     {
-        $lastLines = max(1, $lastLines);
+        $lastLines = min(max(1, $lastLines), $this->maxLines);
         $handle = $this->fileDriver->fileOpen($logFile, 'rb');
 
         try {
@@ -206,7 +260,10 @@ class LogFileReader
             $position = $fileSize;
             $lineBreakCount = 0;
 
-            while ($position > 0 && $lineBreakCount <= $lastLines) {
+            while ($position > 0
+                && $lineBreakCount <= $lastLines
+                && strlen($buffer) <= $this->maxOutputBytes
+            ) {
                 $readSize = min(self::TAIL_READ_CHUNK_BYTES, $position);
                 $position -= $readSize;
 
@@ -226,11 +283,23 @@ class LogFileReader
             }
 
             $lines = preg_split('/\r\n|\n|\r/', $buffer) ?: [];
+            if ($position > 0) {
+                // The read stopped inside the file, so the oldest piece may start in the middle of a
+                // line. Drop it; it never fits anyway: the read stops on the byte limit only once the
+                // buffer is over it, and on the line count only with more lines than requested.
+                if (count($lines) > 1) {
+                    array_shift($lines);
+                } else {
+                    // Only the newest line was read and it is longer than maxOutputBytes: return its
+                    // start, with the timestamp and level, not bytes from its middle.
+                    return $this->readLineHead($handle, $position);
+                }
+            }
             if (count($lines) > $lastLines) {
                 $lines = array_slice($lines, -$lastLines);
             }
 
-            return implode("\n", $lines);
+            return $this->keepNewestWithinByteLimit($lines);
         } finally {
             try {
                 $this->fileDriver->fileClose($handle);
@@ -238,6 +307,104 @@ class LogFileReader
                 $this->logger->error('Error closing log file: ' . $e->getMessage());
             }
         }
+    }
+
+    /**
+     * The first maxOutputBytes of the line that contains $position, read from the line's start.
+     *
+     * Reads back one chunk at a time to find the start, so memory stays bounded however long the
+     * line is.
+     *
+     * @param resource $handle
+     * @param int $position a byte offset inside the line
+     * @return string
+     * @throws FileSystemException
+     */
+    private function readLineHead($handle, int $position): string
+    {
+        $lineStart = 0;
+        while ($position > 0) {
+            $readSize = min(self::TAIL_READ_CHUNK_BYTES, $position);
+            $position -= $readSize;
+            $this->fileDriver->fileSeek($handle, $position, SEEK_SET);
+            $chunk = $this->fileDriver->fileRead($handle, $readSize);
+            $lineBreak = strrpos($chunk, "\n");
+            if ($lineBreak !== false) {
+                $lineStart = $position + $lineBreak + 1;
+                break;
+            }
+        }
+
+        $this->fileDriver->fileSeek($handle, $lineStart, SEEK_SET);
+        // A few bytes more than the limit, so fitLine() can cut at a whole UTF-8 character
+        // (at most 4 bytes long).
+        $head = $this->fileDriver->fileRead($handle, $this->maxOutputBytes + 3);
+        $head = preg_split('/\r\n|\n|\r/', $head, 2)[0];
+
+        return $this->fitLine($head);
+    }
+
+    /**
+     * Next line, or null at the end of the file.
+     *
+     * Magento's driver throws instead of returning false when no line is left; that happens on every
+     * log file, because the last line ends with a line break and the end is only seen by a further read.
+     *
+     * @param resource $handle
+     * @return string|null
+     * @throws FileSystemException a read error before the end of the file
+     */
+    private function readLine($handle): ?string
+    {
+        try {
+            return $this->fileDriver->fileReadLine($handle, self::MAX_LINE_READ_BYTES, "\n");
+        } catch (FileSystemException $exception) {
+            if ($this->fileDriver->endOfFile($handle)) {
+                return null;
+            }
+            throw $exception;
+        }
+    }
+
+    /**
+     * Shorten a line longer than maxOutputBytes, so even a single line keeps the response within it.
+     *
+     * Cut at a byte limit without splitting a multi-byte UTF-8 character; the start of the line,
+     * with its timestamp and level, is kept.
+     *
+     * @param string $line
+     * @return string
+     */
+    private function fitLine(string $line): string
+    {
+        if (strlen($line) <= $this->maxOutputBytes) {
+            return $line;
+        }
+
+        return mb_strcut($line, 0, $this->maxOutputBytes, 'UTF-8');
+    }
+
+    /**
+     * Drop the oldest lines until the content fits maxOutputBytes; the newest line is always kept,
+     * shortened to maxOutputBytes if it is longer.
+     *
+     * @param string[] $lines oldest first
+     * @return string
+     */
+    private function keepNewestWithinByteLimit(array $lines): string
+    {
+        $bytes = 0;
+        $kept = [];
+        for ($index = count($lines) - 1; $index >= 0; $index--) {
+            $line = $this->fitLine($lines[$index]);
+            $bytes += strlen($line) + 1;
+            if ($kept && $bytes > $this->maxOutputBytes) {
+                break;
+            }
+            $kept[] = $line;
+        }
+
+        return implode("\n", array_reverse($kept));
     }
 
     /**

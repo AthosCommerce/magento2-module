@@ -31,6 +31,7 @@ use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SearchCriteriaBuilderFactory;
 use AthosCommerce\Feed\Service\Action\SetIndexingEntitiesToDeleteActionInterface;
 use AthosCommerce\Feed\Logger\AthosCommerceLogger;
+use AthosCommerce\Feed\Model\ResourceModel\IndexingEntity as IndexingEntityResource;
 
 class SetIndexingEntitiesToDeleteAction implements SetIndexingEntitiesToDeleteActionInterface
 {
@@ -54,6 +55,10 @@ class SetIndexingEntitiesToDeleteAction implements SetIndexingEntitiesToDeleteAc
      * @var AthosCommerceLogger
      */
     private $logger;
+    /**
+     * @var IndexingEntityResource
+     */
+    private $indexingEntityResource;
 
     /**
      * @param IndexingEntityRepositoryInterface $indexingEntityRepository
@@ -61,15 +66,18 @@ class SetIndexingEntitiesToDeleteAction implements SetIndexingEntitiesToDeleteAc
      * @param FilterBuilderFactory $filterBuilderFactory
      * @param FilterGroupBuilderFactory $filterGroupBuilderFactory
      * @param AthosCommerceLogger $logger
+     * @param IndexingEntityResource $indexingEntityResource
      */
     public function __construct(
         IndexingEntityRepositoryInterface $indexingEntityRepository,
         SearchCriteriaBuilderFactory      $searchCriteriaBuilderFactory,
         FilterBuilderFactory              $filterBuilderFactory,
         FilterGroupBuilderFactory         $filterGroupBuilderFactory,
-        AthosCommerceLogger               $logger
+        AthosCommerceLogger               $logger,
+        IndexingEntityResource            $indexingEntityResource
     )
     {
+        $this->indexingEntityResource = $indexingEntityResource;
         $this->searchCriteriaBuilderFactory = $searchCriteriaBuilderFactory;
         $this->indexingEntityRepository = $indexingEntityRepository;
         $this->filterBuilderFactory = $filterBuilderFactory;
@@ -87,17 +95,30 @@ class SetIndexingEntitiesToDeleteAction implements SetIndexingEntitiesToDeleteAc
     {
        $indexingEntities = $this->getIndexingEntities(iterator_to_array($entityIds), $siteIds);
        $indexingEntityIds = [];
+       // Never sent: nothing to delete remotely, the row is simply parked. Sent before: queue a Delete.
+       $neverSentIds = [];
+       $toDeleteIds = [];
+       foreach ($indexingEntities as $indexingEntity) {
+           $indexingEntityIds[] = $indexingEntity->getId();
+           if ($indexingEntity->getLastAction() === Actions::NO_ACTION) {
+               // Rows already parked are left untouched, as a model save of unchanged data did.
+               if ($indexingEntity->getNextAction() !== Actions::NO_ACTION || $indexingEntity->getIsIndexable()) {
+                   $neverSentIds[] = (int)$indexingEntity->getId();
+               }
+           } elseif ($indexingEntity->getNextAction() !== Actions::DELETE) {
+               $toDeleteIds[] = (int)$indexingEntity->getId();
+           }
+       }
        try {
-           foreach ($indexingEntities as $indexingEntity) {
-               $indexingEntityIds[] = $indexingEntity->getId();
-                if ($indexingEntity->getLastAction() === ACTIONS::NO_ACTION) {
-                    $indexingEntity->setNextAction(Actions::NO_ACTION);
-                    $indexingEntity->setIsIndexable(false);
-                } else {
-                    $indexingEntity->setNextAction(Actions::DELETE);
-                }
-                $this->indexingEntityRepository->save($indexingEntity);
-            }
+           // One UPDATE per chunk and group instead of a save and reload per row.
+           $this->indexingEntityResource->updateRows(
+               $neverSentIds,
+               [IndexingEntity::NEXT_ACTION => Actions::NO_ACTION, IndexingEntity::IS_INDEXABLE => 0]
+           );
+           $this->indexingEntityResource->updateRows(
+               $toDeleteIds,
+               [IndexingEntity::NEXT_ACTION => Actions::DELETE]
+           );
         } catch (\Exception $exception) {
             $this->logger->error(
                 'Method: {method} - Error: {exception}',

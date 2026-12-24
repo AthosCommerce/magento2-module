@@ -347,12 +347,14 @@ class IndexingEntityProvider implements IndexingEntityProviderInterface
             '(`target_id` = ? AND ',
             $pair[IndexingEntity::TARGET_ID],
         );
+        // An entity without parent is stored with target_parent_id 0; rows written by older versions
+        // can have NULL, so both match.
         $condition .= (($pair[IndexingEntity::TARGET_PARENT_ID] ?? null)
             ? $connection->quoteInto(
                 '`target_parent_id` = ?)',
                 $pair[IndexingEntity::TARGET_PARENT_ID],
             )
-            : '`target_parent_id` IS NULL)');
+            : '(`target_parent_id` = 0 OR `target_parent_id` IS NULL))');
 
         return $condition;
     }

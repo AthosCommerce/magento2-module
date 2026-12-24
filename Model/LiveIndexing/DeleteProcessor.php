@@ -120,6 +120,14 @@ class DeleteProcessor
             $this->logger->info(
                 '[LiveIndexing][DELETE] Action updates completed successfully',
                 [
+                    'siteId'       => $siteId,
+                    'store'        => $storeCode,
+                    'successCount' => count($successIndexingEntityIds),
+                ]
+            );
+            $this->logger->debug(
+                '[LiveIndexing][DELETE] Updated entities',
+                [
                     'siteId'                   => $siteId,
                     'store'                    => $storeCode,
                     'successIndexingEntityIds' => $successIndexingEntityIds,
@@ -210,14 +218,19 @@ class DeleteProcessor
             }
         }
 
+        // Failures stay listed at INFO (rare, bounded by the run size); successes only as a count.
         $this->logger->info(
             '[LiveIndexing] DELETE operation completed',
             [
-                'siteId'     => $siteId,
-                'store'      => $storeCode,
-                'successIds' => $successApiIds,
-                'failedIds'  => $failedApiIds,
+                'siteId'       => $siteId,
+                'store'        => $storeCode,
+                'successCount' => count($successApiIds),
+                'failedIds'    => $failedApiIds,
             ]
+        );
+        $this->logger->debug(
+            '[LiveIndexing] DELETE succeeded ids',
+            ['siteId' => $siteId, 'store' => $storeCode, 'successIds' => $successApiIds]
         );
 
         return [$successApiIds, $failedApiIds, $successIndexingEntityIds];

@@ -83,28 +83,26 @@ class SpecificationBuilderTest extends \PHPUnit\Framework\TestCase
 
     public function setUp(): void
     {
-        $this->feedSpecificationFactoryMock = null;
-        $this->mediaGallerySpecificationFactoryMock = null;
-        $this->specificationBuilder = null;
-    }
-
-    public function testBuild()
-    {
-        $mediaGallerySpecificationMock = $this->getMockForAbstractClass(MediaGallerySpecificationInterface::class);
-        $feedSpecificationMock = $this->getMockForAbstractClass(FeedSpecificationInterface::class);
-
         $this->feedSpecificationFactoryMock = $this->getMockBuilder(FeedSpecificationInterfaceFactory::class)
-            ->setConstructorArgs([$feedSpecificationMock])
+            ->disableOriginalConstructor()
             ->onlyMethods(['create'])
             ->getMock();
-        $this->mediaGallerySpecificationFactoryMock = $this->getMockBuilder(MediaGallerySpecificationInterfaceFactory::class)
-            ->setConstructorArgs([$mediaGallerySpecificationMock])
+        $this->mediaGallerySpecificationFactoryMock = $this->getMockBuilder(
+            MediaGallerySpecificationInterfaceFactory::class
+        )
+            ->disableOriginalConstructor()
             ->onlyMethods(['create'])
             ->getMock();
         $this->specificationBuilder = new SpecificationBuilder(
             $this->feedSpecificationFactoryMock,
             $this->mediaGallerySpecificationFactoryMock
         );
+    }
+
+    public function testBuild()
+    {
+        $mediaGallerySpecificationMock = $this->getMockForAbstractClass(MediaGallerySpecificationInterface::class);
+        $feedSpecificationMock = $this->getMockForAbstractClass(FeedSpecificationInterface::class);
 
         $this->feedSpecificationFactoryMock->expects($this->once())
             ->method('create')

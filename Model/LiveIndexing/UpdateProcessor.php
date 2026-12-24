@@ -164,6 +164,14 @@ class UpdateProcessor
                 [
                     'siteId'                   => $siteId,
                     'store'                    => $storeCode,
+                    'successCount'             => count($successIndexingEntityIds),
+                ]
+            );
+            $this->logger->debug(
+                '[LiveIndexing][UPDATE] Updated entities',
+                [
+                    'siteId'                   => $siteId,
+                    'store'                    => $storeCode,
                     'successApiIds'            => $successApiIds,
                     'successIndexingEntityIds' => $successIndexingEntityIds,
                 ]
@@ -371,15 +379,20 @@ class UpdateProcessor
             }
         }
 
+        // Failures stay listed at INFO (rare, bounded by the run size); successes only as a count.
         $this->logger->info(
             '[LiveIndexing] UPDATE operation completed',
             [
-                'siteId'     => $siteId,
-                'store'      => $storeCode,
-                'chunks'     => $totalChunks,
-                'successIds' => $successApiIds,
-                'failedIds'  => $failedApiIds,
+                'siteId'       => $siteId,
+                'store'        => $storeCode,
+                'chunks'       => $totalChunks,
+                'successCount' => count($successApiIds),
+                'failedIds'    => $failedApiIds,
             ]
+        );
+        $this->logger->debug(
+            '[LiveIndexing] UPDATE succeeded ids',
+            ['siteId' => $siteId, 'store' => $storeCode, 'successIds' => $successApiIds]
         );
 
         return [$successApiIds, $failedApiIds, $successIndexingEntityIds];
