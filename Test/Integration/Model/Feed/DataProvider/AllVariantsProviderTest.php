@@ -136,6 +136,9 @@ class AllVariantsProviderTest extends TestCase
 
                 $this->assertArrayHasKey('inventory_quantity', $variant['attributes']);
 
+                $this->assertArrayHasKey('salable_quantity', $variant['attributes']);
+                $this->assertIsInt($variant['attributes']['salable_quantity']);
+
                 $this->assertArrayHasKey('title', $variant['attributes']);
 
                 $this->assertArrayHasKey('sku', $variant['attributes']);
